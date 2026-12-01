@@ -17,8 +17,10 @@
 /////////////////////////////////////////////////////////////////////////////////////////////////
 
 #include <UxpAddon.h>
+#include <filesystem>
 #include <stdexcept>
 #include "SubsetExport.h"
+#include "pagx/FontConfig.h"
 
 namespace {
 void Require(addon_status status) {
@@ -84,12 +86,52 @@ addon_value SavePixels(addon_env env, addon_callback_info info) {
   }
 }
 
+addon_value HasFont(addon_env env, addon_callback_info info) {
+  try {
+    addon_value args[2] = {};
+    size_t argc = 2;
+    Require(UxpAddonApis.uxp_addon_get_cb_info(env, info, &argc, args, nullptr, nullptr));
+    if (argc != 2) throw std::runtime_error("Expected a font family and style");
+    pagx::FontConfig fonts;
+    bool found = fonts.registerSystemFont(ReadString(env, args[0]), ReadString(env, args[1]));
+    addon_value result = nullptr;
+    Require(UxpAddonApis.uxp_addon_get_boolean(env, found, &result));
+    return result;
+  } catch (const std::exception& e) {
+    UxpAddonApis.uxp_addon_throw_error(env, nullptr, e.what());
+    return nullptr;
+  }
+}
+
+addon_value SameFile(addon_env env, addon_callback_info info) {
+  try {
+    addon_value args[2] = {};
+    size_t argc = 2;
+    Require(UxpAddonApis.uxp_addon_get_cb_info(env, info, &argc, args, nullptr, nullptr));
+    if (argc != 2) throw std::runtime_error("Expected two file paths");
+    std::error_code error;
+    bool same =
+        std::filesystem::equivalent(std::filesystem::u8path(ReadString(env, args[0])),
+                                    std::filesystem::u8path(ReadString(env, args[1])), error);
+    addon_value result = nullptr;
+    Require(UxpAddonApis.uxp_addon_get_boolean(env, !error && same, &result));
+    return result;
+  } catch (const std::exception& e) {
+    UxpAddonApis.uxp_addon_throw_error(env, nullptr, e.what());
+    return nullptr;
+  }
+}
+
 addon_value Init(addon_env env, addon_value exports, const addon_apis& api) {
   addon_value fn = nullptr;
   Require(api.uxp_addon_create_function(env, "exportSubset", 12, ExportSubset, nullptr, &fn));
   Require(api.uxp_addon_set_named_property(env, exports, "exportSubset", fn));
   Require(api.uxp_addon_create_function(env, "savePixels", 10, SavePixels, nullptr, &fn));
   Require(api.uxp_addon_set_named_property(env, exports, "savePixels", fn));
+  Require(api.uxp_addon_create_function(env, "hasFont", 7, HasFont, nullptr, &fn));
+  Require(api.uxp_addon_set_named_property(env, exports, "hasFont", fn));
+  Require(api.uxp_addon_create_function(env, "sameFile", 8, SameFile, nullptr, &fn));
+  Require(api.uxp_addon_set_named_property(env, exports, "sameFile", fn));
   return exports;
 }
 

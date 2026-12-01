@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { padding: 12px; color: var(--uxp-host-text-color); }
+    #source, #status, #details { display: block; margin: 6px 0 12px; }
+    #details { white-space: pre-wrap; }
+    sp-button { display: block; margin: 6px 0; }
+  </style>
+</head>
+<body>
+  <sp-body id="source"></sp-body>
+  <sp-button id="current" variant="cta">导出当前文档</sp-button>
+  <sp-button id="choose">选择 PSD 并导出…</sp-button>
+  <sp-button id="cancel" quiet hidden>取消导出</sp-button>
+  <sp-body id="status" aria-live="polite"></sp-body>
+  <sp-body id="details"></sp-body>
+  <script src="main.js"></script>
+</body>
+</html>
