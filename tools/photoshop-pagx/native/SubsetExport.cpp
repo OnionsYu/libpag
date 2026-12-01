@@ -1,0 +1,189 @@
+/////////////////////////////////////////////////////////////////////////////////////////////////
+//
+//  Tencent is pleased to support the open source community by making libpag available.
+//
+//  Copyright (C) 2026 Tencent. All rights reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file
+//  except in compliance with the License. You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  unless required by applicable law or agreed to in writing, software distributed under the
+//  license is distributed on an "as is" basis, without warranties or conditions of any kind,
+//  either express or implied. see the license for the specific language governing permissions
+//  and limitations under the license.
+//
+/////////////////////////////////////////////////////////////////////////////////////////////////
+
+#include "SubsetExport.h"
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <stdexcept>
+#include <unordered_map>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+#include "pagx/HTMLImporter.h"
+#include "pagx/PAGXExporter.h"
+#include "pagx/SVGImporter.h"
+#include "pagx/utils/ImageFormatUtils.h"
+#include "pagx/utils/ImportLayerContents.h"
+#include "tgfx/core/ImageCodec.h"
+#include "tgfx/core/Pixmap.h"
+
+namespace ps_export {
+namespace fs = std::filesystem;
+
+static void ExpandVectors(pagx::PAGXDocument* document, pagx::Layer* layer) {
+  auto& directive = layer->importDirective;
+  if (!directive.source.empty()) {
+    throw std::runtime_error("Expected an inline vector at " + layer->id);
+  }
+  if (!directive.content.empty()) {
+    pagx::SVGImporter::Options options;
+    options.targetWidth = layer->width;
+    options.targetHeight = layer->height;
+    auto svg = pagx::SVGImporter::ParseString(directive.content, options);
+    if (!svg || !svg->errors.empty()) {
+      throw std::runtime_error("Could not expand vector at " + layer->id +
+                               (svg && !svg->errors.empty() ? ": " + svg->errors.front() : ""));
+    }
+    pagx::AdoptImportContents(document, layer, svg.get(), "inline svg");
+  }
+  for (auto* child : layer->children) {
+    ExpandVectors(document, child);
+  }
+}
+
+static void EmbedImages(pagx::PAGXDocument* document, const fs::path& assets) {
+  std::unordered_map<std::string, std::shared_ptr<pagx::Data>> files;
+  for (const auto& source : document->getExternalFilePaths()) {
+    auto path = fs::weakly_canonical(fs::u8path(source));
+    if (path.parent_path() != assets || path.extension() != ".png") {
+      throw std::runtime_error("Unexpected image reference: " + source);
+    }
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    auto length = input.tellg();
+    if (length <= 0) {
+      throw std::runtime_error("Missing image: " + path.filename().u8string());
+    }
+    auto bytes = std::make_unique<uint8_t[]>(static_cast<size_t>(length));
+    input.seekg(0);
+    int width = 0;
+    int height = 0;
+    if (!input.read(reinterpret_cast<char*>(bytes.get()), length) ||
+        !pagx::GetPNGDimensions(bytes.get(), static_cast<size_t>(length), &width, &height)) {
+      throw std::runtime_error("Invalid PNG: " + path.filename().u8string());
+    }
+    files[source] = pagx::Data::MakeAdopt(bytes.release(), static_cast<size_t>(length));
+  }
+  document->loadFileDataMap(files);
+  if (!document->getExternalFilePaths().empty()) {
+    throw std::runtime_error("An image could not be embedded");
+  }
+}
+
+// The temporary and destination are on the same volume. Concurrent exports never share a temp file.
+static void Publish(const fs::path& output, const std::string& xml) {
+#ifdef _WIN32
+  wchar_t name[MAX_PATH] = {};
+  if (!GetTempFileNameW(output.parent_path().c_str(), L"pgx", 0, name)) {
+    throw std::runtime_error("Could not create a temporary output file");
+  }
+  fs::path temporary(name);
+#else
+  std::string name = (output.parent_path() / ".pagx-XXXXXX").string();
+  int fd = mkstemp(name.data());
+  if (fd < 0) {
+    throw std::runtime_error("Could not create a temporary output file");
+  }
+  close(fd);
+  fs::path temporary(name);
+#endif
+  try {
+    std::ofstream stream;
+    stream.exceptions(std::ios::failbit | std::ios::badbit);
+    stream.open(temporary, std::ios::binary | std::ios::trunc);
+    stream.write(xml.data(), static_cast<std::streamsize>(xml.size()));
+    stream.close();
+#ifdef _WIN32
+    if (!MoveFileExW(temporary.c_str(), output.c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+      throw std::runtime_error("Could not replace the destination file");
+    }
+#else
+    fs::rename(temporary, output);
+#endif
+  } catch (...) {
+    std::error_code ignored;
+    fs::remove(temporary, ignored);
+    throw;
+  }
+}
+
+std::vector<std::string> ExportSubset(const std::string& subsetPath,
+                                      const std::string& outputPath) {
+  pagx::HTMLImporter::Options options;
+  options.inferFlexFromAbsolute = false;
+  auto document = pagx::HTMLImporter::Parse(subsetPath, options);
+  if (!document) {
+    throw std::runtime_error("Invalid subHTML document");
+  }
+  for (auto* layer : document->layers) {
+    ExpandVectors(document.get(), layer);
+  }
+  auto base = fs::absolute(fs::u8path(subsetPath)).parent_path();
+  EmbedImages(document.get(), fs::weakly_canonical(base / "assets"));
+  auto fonts = document->getRequiredFonts();
+  for (const auto& font : fonts) {
+    if (!document->fontConfig().registerSystemFont(font)) {
+      document->errors.push_back("Font unavailable: " + font.fontFamily + " " + font.fontStyle);
+    }
+  }
+  if (!fonts.empty()) {
+    document->applyLayout();
+    if (!document->embed()) {
+      throw std::runtime_error("Could not embed text glyphs");
+    }
+  }
+  auto xml = pagx::PAGXExporter::ToXML(*document);
+  if (xml.empty() || document->hasUnresolvedImports()) {
+    throw std::runtime_error("Incomplete PAGX document");
+  }
+  Publish(fs::absolute(fs::u8path(outputPath)), xml);
+  return document->errors;
+}
+
+void SavePixels(const std::string& path, const uint8_t* bytes, size_t length, int width, int height,
+                int components) {
+  if (!bytes || width <= 0 || height <= 0 || (components != 3 && components != 4) ||
+      static_cast<uint64_t>(width) * height * components != length) {
+    throw std::runtime_error("Invalid sRGB 8-bit pixel buffer");
+  }
+  std::vector<uint8_t> rgba;
+  if (components == 3) {
+    rgba.resize(length / 3 * 4);
+    for (size_t src = 0, dst = 0; src < length; src += 3, dst += 4) {
+      std::copy_n(bytes + src, 3, rgba.data() + dst);
+      rgba[dst + 3] = 255;
+    }
+    bytes = rgba.data();
+  }
+  auto info = tgfx::ImageInfo::Make(width, height, tgfx::ColorType::RGBA_8888,
+                                    tgfx::AlphaType::Unpremultiplied);
+  auto png = tgfx::ImageCodec::Encode(tgfx::Pixmap(info, bytes), tgfx::EncodedFormat::PNG, 100);
+  if (!png) {
+    throw std::runtime_error("Could not encode Photoshop pixels to PNG");
+  }
+  std::ofstream stream;
+  stream.exceptions(std::ios::failbit | std::ios::badbit);
+  stream.open(fs::u8path(path), std::ios::binary | std::ios::trunc);
+  stream.write(static_cast<const char*>(png->data()), static_cast<std::streamsize>(png->size()));
+  stream.close();
+}
+
+}  // namespace ps_export
