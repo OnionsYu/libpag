@@ -70,7 +70,7 @@ test("XHTML uses parent-local positions, escaped names, actual trimmed image bou
     input,
     plan,
     new Map([
-      ["ps-2", { file: "assets/2.png", bounds: { left: 0, top: 6, right: 9, bottom: 20 } }],
+      ["ps-2", { src: "assets/2.png", bounds: { left: 0, top: 6, right: 9, bottom: 20 } }],
     ]),
   );
   assert.match(xml, /left:3px;top:2px;width:9px;height:14px/);
@@ -111,6 +111,19 @@ test("Photoshop point text uses its baseline, UTF-16 range, document resolution 
   assert.match(xml, /fill="#008000"/);
   assert.match(xml, /A &amp; B<\/text>/);
   assert.deepEqual(content.baseline, { x: 15, y: 32 });
+});
+
+test("standalone HTML declares UTF-8 and keeps siblings outside empty HTML groups", () => {
+  const group = layer(1, { kind: "group", children: [] }, { name: '空组 <&">' });
+  const input = doc([group, layer(2)]);
+  const src = "data:image/png;base64," +
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPQTT7ZAAAD9AHaA1bMHgAAAABJRU5ErkJggg==";
+  const html = emitSubset(input, planDocument(input), new Map([["ps-2", { src, bounds }]]), true);
+  assert.ok(html.startsWith("<!DOCTYPE html>\n<html"));
+  assert.match(html, /<meta charset="utf-8"\/>/);
+  assert.match(html, /name="空组 &lt;&amp;&quot;&gt;"/);
+  assert.match(html, /<\/div><img id="ps-2"/);
+  assert.ok(html.includes('src="' + src + '"'));
 });
 test("an effect uses the expanded Photoshop bounds even on a text layer", () => {
   const input = doc([

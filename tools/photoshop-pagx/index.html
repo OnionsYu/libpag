@@ -11,6 +11,11 @@
 </head>
 <body>
   <sp-body id="source"></sp-body>
+  <sp-radio-group id="format">
+    <sp-label slot="label">导出格式</sp-label>
+    <sp-radio value="pagx" checked>PAGX</sp-radio>
+    <sp-radio id="subhtml" value="subhtml">subHTML</sp-radio>
+  </sp-radio-group>
   <sp-button id="current" variant="cta">导出当前文档</sp-button>
   <sp-button id="choose">选择 PSD 并导出…</sp-button>
   <sp-button id="cancel" quiet hidden>取消导出</sp-button>

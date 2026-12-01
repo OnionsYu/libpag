@@ -18,6 +18,8 @@ export const storage = uxp.storage.localFileSystem;
 
 export interface Addon {
   exportSubset(input: string, destination: string): string[];
+  writeSubHTML(destination: string, html: string): void;
+  pixelsToDataURI(data: ArrayBuffer, width: number, height: number, channels: number): string;
   savePixels(
     file: string,
     data: ArrayBuffer,
@@ -246,17 +248,20 @@ async function pixels(
     const bytes: Uint8Array = await image.getData({ chunky: true });
     const buffer =
       bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer : bytes.slice().buffer;
-    const name = id + ".png";
-    const output = await assetFolder.createFile(name, { overwrite: true });
-    addon.savePixels(
-      output.nativePath,
-      buffer as ArrayBuffer,
-      image.width,
-      image.height,
-      image.components,
-    );
+    const pixels: [ArrayBuffer, number, number, number] = [
+      buffer as ArrayBuffer, image.width, image.height, image.components,
+    ];
+    let src: string;
+    if (assetFolder) {
+      const name = id + ".png";
+      const output = await assetFolder.createFile(name, { overwrite: true });
+      addon.savePixels(output.nativePath, ...pixels);
+      src = "assets/" + name;
+    } else {
+      src = addon.pixelsToDataURI(...pixels);
+    }
     return {
-      file: "assets/" + name,
+      src,
       bounds: { left, top, right: left + image.width, bottom: top + image.height },
     };
   } finally {

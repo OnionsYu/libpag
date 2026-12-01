@@ -1,13 +1,24 @@
 # Photoshop PAGX 导出插件
 
-Photoshop 2026 的 UXP Hybrid 插件。打开 **增效工具 → PAGX 导出**，可以直接执行两个菜单命令，也可以打开同名面板。已验证的宿主为 macOS Apple Silicon 上的 Photoshop 27.4.0。
+Photoshop 2026 的 UXP Hybrid 插件。在 **增效工具 → PAGX 导出** 菜单中选择文档来源和导出格式，或在同名面板中先选择 **PAGX**（默认）或 **subHTML**，再选择文档。已验证的宿主为 macOS Apple Silicon 上的 Photoshop 27.4.0。
 
 | 操作 | 导出的内容 |
 | --- | --- |
 | 导出当前文档 | 点击命令时的活动文档，包含未保存的图层修改，也支持尚未存盘的新文档。 |
-| 选择 PSD 并导出 | 选择一份本地 PSD 和目标 PAGX。若同一文件已打开，使用它在 Photoshop 中的当前版本。其余文件由插件临时打开，任务结束后关闭，并恢复原活动文档。 |
+| 选择 PSD 并导出 | 选择一份本地 PSD。若同一文件已打开，使用它在 Photoshop 中的当前版本。其余文件由插件临时打开，任务结束后关闭，并恢复原活动文档。 |
 
-每次导出生成一个静态、单画布的 `.pagx`。画板保留各自的文档位置、背景和裁切范围。图片与排版用到的字形嵌入文件，可以单独移动 PAGX。面板会列出为保留外观而栅格化的图层及原因。
+两种格式都导出一个静态画布，保留画板的位置、背景和裁切范围。面板会列出为保留外观而栅格化的图层及原因。
+
+| 格式 | 输出 |
+| --- | --- |
+| PAGX | 单个 `.pagx` 文件，内嵌图片和排版用到的字形。 |
+| subHTML | 建议文件名为 `文档名.subset.html`。PNG 图片内嵌为 data URI，路径使用内联 SVG，可直接用浏览器打开或单独移动。保留为文字的图层引用字体名称，查看时使用本机字体。 |
+
+导出的 subHTML 可以直接交给仓库的导入器。
+
+```sh
+pagx import design.subset.html --html-no-snapshot --images embed -o design.pagx
+```
 
 ## 转换架构
 
@@ -18,9 +29,9 @@ Photoshop DOM / batchPlay / Imaging API
                  ↓
         转换器与合成计划 ← Photoshop 副本或合成像素
                  ↓
-        subHTML 文档 + 临时 PNG
+        subHTML 文档 ── 内嵌 PNG → .subset.html
                  ↓
-        UXP 原生模块 / libpag HTMLImporter
+        临时 PNG + libpag HTMLImporter
                  ↓
         内嵌资源的 PAGX
 ```
@@ -83,10 +94,10 @@ python3 tools/photoshop-pagx/test/prepare_host_test.py \
 uxp plugin load --apps PS --manifest /absolute/path/to/empty-test-folder/manifest.json
 ```
 
-测试插件的 `PluginData` 目录包含 `report.json`、PAGX 和 Photoshop 独立采集的参考 PNG。用带渲染支持的 `pagx` 命令及 Python Pillow 检查文件结构和预乘 RGBA 像素。覆盖磁盘与当前文档、已打开且有修改的 PSD、未保存文字、双画板、带透明度的剪贴链、16 位文档和取消导出。
+测试插件的 `PluginData` 目录包含 `report.json`、PAGX、subHTML 和 Photoshop 独立采集的参考 PNG。用带渲染支持的 `pagx` 命令及 Python Pillow 检查文件结构和预乘 RGBA 像素。覆盖磁盘与当前文档、已打开且有修改的 PSD、未保存文字、双画板、带透明度的剪贴链、16 位文档和取消导出。subHTML 用例会单独复制到新目录，重新导入并与直接导出的 PAGX 比对渲染结果。
 
 ```sh
 python3 tools/photoshop-pagx/test/verify_host.py "/path/to/PluginData" --pagx pagx
 ```
 
-在 Photoshop 27.4.0 和本仓库的 PAGX 渲染器上，磁盘 PSD、当前文档、双画板、透明剪贴链及 16 位样稿的预乘 RGBA 逐像素一致。保留矢量路径的多图层样稿各通道平均绝对误差低于 0.08（8 位通道范围 0–255）。未存盘的 Arial 点文字保留了 `Text`、`GlyphRun` 和字形资源，字形覆盖范围与 Photoshop 相差最多 1 像素。使用 Adobe 官方安装器安装 CCX 后，两个菜单命令对同一份未修改样稿生成的文件字节完全相同。
+在 Photoshop 27.4.0 和本仓库的 PAGX 渲染器上，磁盘 PSD、当前文档、双画板、透明剪贴链及 16 位样稿的预乘 RGBA 逐像素一致。保留矢量路径的多图层样稿各通道平均绝对误差低于 0.08（8 位通道范围 0–255）。未存盘的 Arial 点文字保留了 `Text`、`GlyphRun` 和字形资源，字形覆盖范围与 Photoshop 相差最多 1 像素。同一份未修改的 PSD 通过当前文档和磁盘文件两个菜单入口导出时，各格式下生成的两份文件字节一致。

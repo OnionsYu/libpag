@@ -27,7 +27,17 @@ namespace ps_export {
 
 // The input XHTML and its assets/ directory belong to a single export job.
 std::vector<std::string> ExportSubset(const std::string& subsetPath, const std::string& outputPath);
-void SavePixels(const std::string& path, const uint8_t* bytes, size_t length, int width, int height,
-                int components);
+void PublishDocument(const std::string& outputPath, const std::string& content);
+
+struct PixelBuffer {
+  const uint8_t* bytes;
+  size_t length;
+  int32_t width;
+  int32_t height;
+  int32_t components;
+};
+
+void SavePixels(const std::string& path, const PixelBuffer& pixels);
+std::string PixelsToDataURI(const PixelBuffer& pixels);
 
 }  // namespace ps_export

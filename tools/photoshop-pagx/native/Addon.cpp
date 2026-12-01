@@ -61,6 +61,50 @@ addon_value ExportSubset(addon_env env, addon_callback_info info) {
   }
 }
 
+ps_export::PixelBuffer ReadPixels(addon_env env, const addon_value* args) {
+  ps_export::PixelBuffer pixels = {};
+  void* buffer = nullptr;
+  Require(UxpAddonApis.uxp_addon_get_arraybuffer_info(env, args[0], &buffer, &pixels.length));
+  pixels.bytes = static_cast<const uint8_t*>(buffer);
+  Require(UxpAddonApis.uxp_addon_get_value_int32(env, args[1], &pixels.width));
+  Require(UxpAddonApis.uxp_addon_get_value_int32(env, args[2], &pixels.height));
+  Require(UxpAddonApis.uxp_addon_get_value_int32(env, args[3], &pixels.components));
+  return pixels;
+}
+
+addon_value PixelsToDataURI(addon_env env, addon_callback_info info) {
+  try {
+    addon_value args[4] = {};
+    size_t argc = 4;
+    Require(UxpAddonApis.uxp_addon_get_cb_info(env, info, &argc, args, nullptr, nullptr));
+    if (argc != 4)
+      throw std::runtime_error("Expected a pixel buffer, width, height and component count");
+    auto uri = ps_export::PixelsToDataURI(ReadPixels(env, args));
+    addon_value result = nullptr;
+    Require(UxpAddonApis.uxp_addon_create_string_utf8(env, uri.data(), uri.size(), &result));
+    return result;
+  } catch (const std::exception& e) {
+    UxpAddonApis.uxp_addon_throw_error(env, nullptr, e.what());
+    return nullptr;
+  }
+}
+
+addon_value WriteSubHTML(addon_env env, addon_callback_info info) {
+  try {
+    addon_value args[2] = {};
+    size_t argc = 2;
+    Require(UxpAddonApis.uxp_addon_get_cb_info(env, info, &argc, args, nullptr, nullptr));
+    if (argc != 2) throw std::runtime_error("Expected the destination path and subHTML content");
+    ps_export::PublishDocument(ReadString(env, args[0]), ReadString(env, args[1]));
+    addon_value result = nullptr;
+    Require(UxpAddonApis.uxp_addon_get_undefined(env, &result));
+    return result;
+  } catch (const std::exception& e) {
+    UxpAddonApis.uxp_addon_throw_error(env, nullptr, e.what());
+    return nullptr;
+  }
+}
+
 addon_value SavePixels(addon_env env, addon_callback_info info) {
   try {
     addon_value args[5] = {};
@@ -68,15 +112,7 @@ addon_value SavePixels(addon_env env, addon_callback_info info) {
     Require(UxpAddonApis.uxp_addon_get_cb_info(env, info, &argc, args, nullptr, nullptr));
     if (argc != 5)
       throw std::runtime_error("Expected a path, pixel buffer, width, height and component count");
-    void* buffer = nullptr;
-    size_t length = 0;
-    Require(UxpAddonApis.uxp_addon_get_arraybuffer_info(env, args[1], &buffer, &length));
-    int32_t width = 0, height = 0, components = 0;
-    Require(UxpAddonApis.uxp_addon_get_value_int32(env, args[2], &width));
-    Require(UxpAddonApis.uxp_addon_get_value_int32(env, args[3], &height));
-    Require(UxpAddonApis.uxp_addon_get_value_int32(env, args[4], &components));
-    ps_export::SavePixels(ReadString(env, args[0]), static_cast<uint8_t*>(buffer), length, width,
-                          height, components);
+    ps_export::SavePixels(ReadString(env, args[0]), ReadPixels(env, args + 1));
     addon_value result = nullptr;
     Require(UxpAddonApis.uxp_addon_get_undefined(env, &result));
     return result;
@@ -128,6 +164,10 @@ addon_value Init(addon_env env, addon_value exports, const addon_apis& api) {
   Require(api.uxp_addon_set_named_property(env, exports, "exportSubset", fn));
   Require(api.uxp_addon_create_function(env, "savePixels", 10, SavePixels, nullptr, &fn));
   Require(api.uxp_addon_set_named_property(env, exports, "savePixels", fn));
+  Require(api.uxp_addon_create_function(env, "pixelsToDataURI", 15, PixelsToDataURI, nullptr, &fn));
+  Require(api.uxp_addon_set_named_property(env, exports, "pixelsToDataURI", fn));
+  Require(api.uxp_addon_create_function(env, "writeSubHTML", 12, WriteSubHTML, nullptr, &fn));
+  Require(api.uxp_addon_set_named_property(env, exports, "writeSubHTML", fn));
   Require(api.uxp_addon_create_function(env, "hasFont", 7, HasFont, nullptr, &fn));
   Require(api.uxp_addon_set_named_property(env, exports, "hasFont", fn));
   Require(api.uxp_addon_create_function(env, "sameFile", 8, SameFile, nullptr, &fn));

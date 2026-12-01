@@ -31,6 +31,7 @@
 #include "pagx/PAGXExporter.h"
 #include "pagx/SVGImporter.h"
 #include "pagx/utils/ImageFormatUtils.h"
+#include "pagx/utils/ImageMime.h"
 #include "pagx/utils/ImportLayerContents.h"
 #include "tgfx/core/ImageCodec.h"
 #include "tgfx/core/Pixmap.h"
@@ -88,7 +89,8 @@ static void EmbedImages(pagx::PAGXDocument* document, const fs::path& assets) {
 }
 
 // The temporary and destination are on the same volume. Concurrent exports never share a temp file.
-static void Publish(const fs::path& output, const std::string& xml) {
+void PublishDocument(const std::string& outputPath, const std::string& content) {
+  auto output = fs::absolute(fs::u8path(outputPath));
 #ifdef _WIN32
   wchar_t name[MAX_PATH] = {};
   if (!GetTempFileNameW(output.parent_path().c_str(), L"pgx", 0, name)) {
@@ -108,7 +110,7 @@ static void Publish(const fs::path& output, const std::string& xml) {
     std::ofstream stream;
     stream.exceptions(std::ios::failbit | std::ios::badbit);
     stream.open(temporary, std::ios::binary | std::ios::trunc);
-    stream.write(xml.data(), static_cast<std::streamsize>(xml.size()));
+    stream.write(content.data(), static_cast<std::streamsize>(content.size()));
     stream.close();
 #ifdef _WIN32
     if (!MoveFileExW(temporary.c_str(), output.c_str(),
@@ -154,12 +156,12 @@ std::vector<std::string> ExportSubset(const std::string& subsetPath,
   if (xml.empty() || document->hasUnresolvedImports()) {
     throw std::runtime_error("Incomplete PAGX document");
   }
-  Publish(fs::absolute(fs::u8path(outputPath)), xml);
+  PublishDocument(outputPath, xml);
   return document->errors;
 }
 
-void SavePixels(const std::string& path, const uint8_t* bytes, size_t length, int width, int height,
-                int components) {
+static std::shared_ptr<tgfx::Data> EncodePNG(const PixelBuffer& pixels) {
+  auto [bytes, length, width, height, components] = pixels;
   if (!bytes || width <= 0 || height <= 0 || (components != 3 && components != 4) ||
       static_cast<uint64_t>(width) * height * components != length) {
     throw std::runtime_error("Invalid sRGB 8-bit pixel buffer");
@@ -179,6 +181,16 @@ void SavePixels(const std::string& path, const uint8_t* bytes, size_t length, in
   if (!png) {
     throw std::runtime_error("Could not encode Photoshop pixels to PNG");
   }
+  return png;
+}
+
+std::string PixelsToDataURI(const PixelBuffer& pixels) {
+  auto png = EncodePNG(pixels);
+  return pagx::ImageDataUri(png->bytes(), png->size());
+}
+
+void SavePixels(const std::string& path, const PixelBuffer& pixels) {
+  auto png = EncodePNG(pixels);
   std::ofstream stream;
   stream.exceptions(std::ios::failbit | std::ios::badbit);
   stream.open(fs::u8path(path), std::ios::binary | std::ios::trunc);

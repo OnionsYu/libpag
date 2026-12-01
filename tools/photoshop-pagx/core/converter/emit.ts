@@ -3,7 +3,7 @@ import { cssFamily, el, Element, serialize } from "../subhtml/document";
 import { Node, Plan } from "./plan";
 
 export interface Asset {
-  file: string;
+  src: string;
   bounds: Bounds;
 }
 export type Assets = Map<string, Asset | null>;
@@ -13,7 +13,7 @@ function geometry(box: Bounds, x: number, y: number): string {
 function textStyle(run: TextRun): string {
   return `font-family:${cssFamily(run.family)};font-size:${run.size}px;font-weight:${run.weight};font-style:${run.italic ? "italic" : "normal"};color:${run.color};letter-spacing:${run.tracking}px;`;
 }
-export function emitSubset(doc: PsDocument, plan: Plan, assets: Assets): string {
+export function emitSubset(doc: PsDocument, plan: Plan, assets: Assets, standalone = false): string {
   function emit(node: Node, x: number, y: number): Element[] {
     const attrs = { id: node.id, name: node.name };
     const b = node.bounds;
@@ -23,7 +23,7 @@ export function emitSubset(doc: PsDocument, plan: Plan, assets: Assets): string 
       if (!assets.has(node.id)) throw new Error("Missing capture for " + node.name);
       const asset = assets.get(node.id);
       if (!asset) return [];
-      return [el("img", { ...attrs, src: asset.file, style: geometry(asset.bounds, x, y) })];
+      return [el("img", { ...attrs, src: asset.src, style: geometry(asset.bounds, x, y) })];
     }
     let style = geometry(b, x, y);
     if (node.opacity !== 1) style += `opacity:${node.opacity};`;
@@ -88,7 +88,7 @@ export function emitSubset(doc: PsDocument, plan: Plan, assets: Assets): string 
     }
     const paragraph =
       textStyle(t.runs[0]) +
-      `width:${w}px;text-align:${t.align};line-height:${t.lineHeight}px;white-space:${t.wrap ? "pre-wrap" : "pre"};`;
+      `margin:0;width:${w}px;text-align:${t.align};line-height:${t.lineHeight}px;white-space:${t.wrap ? "pre-wrap" : "pre"};`;
     return [el("div", { ...attrs, style }, [el("p", { style: paragraph }, children)])];
   }
   const body = el(
@@ -96,5 +96,9 @@ export function emitSubset(doc: PsDocument, plan: Plan, assets: Assets): string 
     { style: `width:${doc.width}px;height:${doc.height}px;`, "data-pagx-paint-order": "fixed" },
     plan.nodes.flatMap((node) => emit(node, 0, 0)),
   );
-  return serialize(el("html", {}, [body]));
+  if (!standalone) return serialize(el("html", {}, [body]));
+  // In a browser the Photoshop canvas can be smaller or larger than the viewport.
+  body.attributes.style += "position:relative;margin:0;overflow:hidden;";
+  const head = el("head", {}, [el("meta", { charset: "utf-8" })]);
+  return "<!DOCTYPE html>\n" + serialize(el("html", { style: "overflow:auto;" }, [head, body]));
 }

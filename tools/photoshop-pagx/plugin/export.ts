@@ -3,6 +3,11 @@ import { planDocument } from "../core/converter/plan";
 import { activate, Addon, capture, check, getAddon, Job, ps, readDocument, storage } from "./host";
 
 export type Source = { kind: "current"; id: number } | { kind: "file"; entry: any };
+export const exportFormats = {
+  pagx: { label: "PAGX", extension: "pagx" },
+  subhtml: { label: "subHTML", extension: "html" },
+} as const;
+export type ExportFormat = keyof typeof exportFormats;
 export interface ExportResult {
   layers: string[];
   warnings: string[];
@@ -34,20 +39,26 @@ export async function exportDocument(
   source: Source,
   destination: any,
   job: Job,
+  format: ExportFormat = "pagx",
 ): Promise<ExportResult> {
-  if (!/\.pagx$/i.test(destination.name)) throw new Error("请选择扩展名为 .pagx 的目标文件");
+  const { label, extension } = exportFormats[format];
+  if (!destination.name.toLowerCase().endsWith("." + extension))
+    throw new Error("请选择扩展名为 ." + extension + " 的目标文件");
   const addon = await getAddon();
-  const folder = await storage.getTemporaryFolder();
-  const temp = await folder.createFolder(
-    "pagx-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2),
-  );
+  let temp: any;
   const notes: string[] = [];
   let reused = false;
   let restore: number | undefined;
   let activated: number | undefined;
   const warnings: string[] = [];
   try {
-    const assetsFolder = await temp.createFolder("assets");
+    if (format === "pagx") {
+      const folder = await storage.getTemporaryFolder();
+      temp = await folder.createFolder(
+        "pagx-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2),
+      );
+    }
+    const assetsFolder = temp ? await temp.createFolder("assets") : undefined;
     const html = await ps.core.executeAsModal(
       async (ctx: any) => {
         const open = documents(),
@@ -87,7 +98,7 @@ export async function exportDocument(
             if (layer.reason) notes.push(layer.name + " · " + layer.reason);
           }
           check(job, ctx);
-          return emitSubset(snapshot, plan, assets);
+          return emitSubset(snapshot, plan, assets, format === "subhtml");
         } finally {
           if (
             !ctx.isCancelled &&
@@ -97,14 +108,19 @@ export async function exportDocument(
             await activate(initial);
         }
       },
-      { commandName: "导出 PAGX" },
+      { commandName: "导出 " + label },
     );
     check(job);
-    const input = await temp.createFile("scene.subset.html", { overwrite: true });
-    await input.write(html);
-    job.progress("正在写入 PAGX", 1);
+    job.progress("正在写入 " + label, 1);
     check(job);
-    warnings.push(...addon.exportSubset(input.nativePath, destination.nativePath));
+    if (format === "subhtml") {
+      addon.writeSubHTML(destination.nativePath, html);
+    } else {
+      const input = await temp.createFile("scene.subset.html", { overwrite: true });
+      await input.write(html);
+      check(job);
+      warnings.push(...addon.exportSubset(input.nativePath, destination.nativePath));
+    }
     return { layers: notes, warnings, reused };
   } finally {
     // A cancelled Photoshop modal no longer accepts action commands. A fresh scope can restore
@@ -123,7 +139,7 @@ export async function exportDocument(
       }
     } finally {
       try {
-        await clean(temp);
+        if (temp) await clean(temp);
       } catch (error) {
         warnings.push("未能清理临时文件 · " + String(error));
         console.warn(warnings[warnings.length - 1]);

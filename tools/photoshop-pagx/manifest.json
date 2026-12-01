@@ -2,7 +2,7 @@
   "manifestVersion": 6,
   "id": "org.libpag.photoshop.pagx",
   "name": "PAGX 导出",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "main": "index.html",
   "icons": [{ "width": 48, "height": 48, "path": "icons/plugin.png", "scale": [1] }],
   "host": { "app": "PS", "minVersion": "27.4.0", "data": { "apiVersion": 2 } },
@@ -12,12 +12,14 @@
       "id": "pagxExport",
       "label": { "default": "PAGX 导出" },
       "icons": [{ "width": 23, "height": 23, "path": "icons/panel.png", "scale": [1] }],
-      "minimumSize": { "width": 230, "height": 170 },
-      "preferredFloatingSize": { "width": 300, "height": 240 },
-      "preferredDockedSize": { "width": 275, "height": 240 }
+      "minimumSize": { "width": 230, "height": 220 },
+      "preferredFloatingSize": { "width": 300, "height": 290 },
+      "preferredDockedSize": { "width": 275, "height": 290 }
     },
-    { "type": "command", "id": "exportCurrent", "label": { "default": "导出当前文档…" } },
-    { "type": "command", "id": "exportFile", "label": { "default": "选择 PSD 并导出…" } }
+    { "type": "command", "id": "exportCurrent", "label": { "default": "导出当前文档为 PAGX…" } },
+    { "type": "command", "id": "exportCurrentSubHTML", "label": { "default": "导出当前文档为 subHTML…" } },
+    { "type": "command", "id": "exportFile", "label": { "default": "选择 PSD 并导出 PAGX…" } },
+    { "type": "command", "id": "exportFileSubHTML", "label": { "default": "选择 PSD 并导出 subHTML…" } }
   ],
   "addon": { "name": "pagx-export.uxpaddon" },
   "requiredPermissions": { "enableAddon": true, "localFileSystem": "request" }

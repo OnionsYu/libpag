@@ -1,5 +1,6 @@
 // A deliberately small authoring surface of spec/html_subset.zh_CN.md.
-export type Tag = "html" | "body" | "div" | "p" | "span" | "br" | "svg" | "path" | "text" | "img";
+export type Tag =
+  | "html" | "head" | "meta" | "body" | "div" | "p" | "span" | "br" | "svg" | "path" | "text" | "img";
 export type Attributes = Record<string, string | number>;
 export interface Element {
   tag: Tag;
@@ -47,7 +48,9 @@ export function serialize(root: Element): string {
         return " " + key + '="' + escape(String(value)) + '"';
       })
       .join("");
-    if (!node.children.length) return "<" + node.tag + attrs + "/>";
+    // HTML parsers ignore a self-closing slash on non-void HTML elements such as an empty group.
+    if (node.tag === "img" || node.tag === "br" || node.tag === "meta")
+      return "<" + node.tag + attrs + "/>";
     return "<" + node.tag + attrs + ">" + node.children.map(write).join("") + "</" + node.tag + ">";
   }
   return write(root);

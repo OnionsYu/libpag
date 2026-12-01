@@ -63,6 +63,14 @@ async function run() {
   try {
     await save();
     const addon = await require("pagx-export.uxpaddon");
+    async function subHTML(source, name) {
+      const html = await file(name + ".subset.html");
+      const result = await exportDocument(source, html, job, "subhtml");
+      const roundtrip = await file(name + "-roundtrip.pagx");
+      const warnings = addon.exportSubset(html.nativePath, roundtrip.nativePath);
+      if (warnings.length) throw Error(warnings.join("\n"));
+      return result;
+    }
     const packed = await (await fs.getPluginFolder()).getEntry("test-fixture.psd");
     scratch = await (await fs.getTemporaryFolder()).createFolder("host-test-" + Date.now());
     entry = await packed.copyTo(scratch);
@@ -71,6 +79,7 @@ async function run() {
       await file("file.pagx"),
       job,
     );
+    state.cases.fileSubHTML = await subHTML({ kind: "file", entry }, "file");
     state.afterFile = Array.from(app.documents, (d) => d.id);
     if (JSON.stringify(before) !== JSON.stringify(state.afterFile))
       throw Error("File export left a document open");
@@ -90,6 +99,7 @@ async function run() {
     );
     if (!state.cases.modified.reused || owned.layers[0].visible)
       throw Error("Did not reuse modified document");
+    state.cases.modifiedSubHTML = await subHTML({ kind: "file", entry }, "modified");
     await modal(async () => reference(owned, await file("modified-reference.png"), addon));
     await modal(async () => {
       await owned.closeWithoutSaving();
@@ -115,6 +125,7 @@ async function run() {
       });
     });
     state.cases.unsaved = await exportDocument(currentSource(), await file("unsaved.pagx"), job);
+    state.cases.unsavedSubHTML = await subHTML(currentSource(), "unsaved");
     await modal(async () => reference(owned, await file("unsaved-reference.png"), addon));
     const cancelled = await file("cancel.pagx");
     await cancelled.write("previous");
@@ -139,6 +150,20 @@ async function run() {
       throw Error("Cancellation did not restore the open documents");
     if ((await cancelled.read()) !== "previous")
       throw Error("Cancelled task replaced existing file");
+    const cancelledHTML = await file("cancel.subset.html");
+    await cancelledHTML.write("previous HTML");
+    const cancelOnWrite = {
+      cancelled: false,
+      progress(message) { this.cancelled = message === "正在写入 subHTML"; },
+    };
+    try {
+      await exportDocument(currentSource(), cancelledHTML, cancelOnWrite, "subhtml");
+      throw Error("Expected cancellation before writing subHTML");
+    } catch (error) {
+      if (!String(error).includes("已取消导出")) throw error;
+    }
+    if ((await cancelledHTML.read()) !== "previous HTML")
+      throw Error("Cancelled task replaced existing subHTML");
     await modal(async () => {
       await owned.closeWithoutSaving();
       owned = undefined;
@@ -207,6 +232,7 @@ async function run() {
       top.opacity = 75;
     });
     state.cases.clipped = await exportDocument(currentSource(), await file("clipped.pagx"), job);
+    state.cases.clippedSubHTML = await subHTML(currentSource(), "clipped");
     await modal(async () => reference(owned, await file("clipped-reference.png"), addon));
     await modal(async () => {
       await owned.closeWithoutSaving();
