@@ -137,3 +137,33 @@ test("opaque artboards composite isolated effects with their background only onc
     [[2], [3], [4]],
   );
 });
+
+test("paragraph runs preserve UTF-16 boundaries, explicit line breaks and color changes", () => {
+  const { readText } = require("../dist/core/ps-layers/descriptors");
+  const text = "中文😀\rA";
+  const common = { fontName: "Test CJK", size: { _unit: "pointsUnit", _value: 18 } };
+  const content = readText(
+    {
+      textKey: text,
+      textShape: [{ char: { _value: "box" }, bounds: { left: 0, top: 0, right: 80, bottom: 50 } }],
+      textClickPoint: {
+        horizontal: { _unit: "percentUnit", _value: 10 },
+        vertical: { _unit: "percentUnit", _value: 10 },
+      },
+      textStyleRange: [
+        { from: 0, to: 4, textStyle: { ...common, color: { red: 32, green: 0, blue: 0 } } },
+        { from: 4, to: 7, textStyle: { ...common, color: { red: 0, green: 0, blue: 100 } } },
+      ],
+    },
+    bounds,
+    doc([]),
+  );
+  assert.deepEqual(
+    content.runs.map((run) => run.text),
+    ["中文😀", "\rA"],
+  );
+  const input = doc([layer(1, content)]);
+  const html = emitSubset(input, planDocument(input), new Map());
+  assert.match(html, /中文😀<\/span><br\/><span/);
+  assert.match(html, /color:#000064/);
+});

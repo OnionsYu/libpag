@@ -1804,7 +1804,11 @@ PAGX_TEST(PAGXTest, ResolveCompositionInlineSvgSurvivesNodeRemoval) {
   // The directive is consumed and the SVG now lives under the layer as flattened content instead of
   // behind a composition reference.
   EXPECT_TRUE(host->importDirective.content.empty());
-  EXPECT_FALSE(host->children.empty());
+  EXPECT_EQ(host->composition, nullptr);
+  EXPECT_EQ(host->externalDoc, nullptr);
+  // A single plain rectangle can be unpacked directly into the host's contents.
+  EXPECT_FALSE(host->contents.empty() && host->children.empty());
+  EXPECT_NE(pagx::PAGXExporter::ToXML(*doc).find("<Rectangle"), std::string::npos);
 }
 
 /**
