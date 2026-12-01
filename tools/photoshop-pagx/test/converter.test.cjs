@@ -1,0 +1,57 @@
+const {test} = require("node:test");
+const assert = require("node:assert/strict");
+const {planDocument} = require("../dist/core/converter/plan");
+const {emitSubset} = require("../dist/core/converter/emit");
+const bounds = {left:-3,top:4,right:20,bottom:24};
+function layer(id, content={kind:"pixels"}, overrides={}) {
+  return {id, name:"A & B", bounds, contentBounds:bounds, opacity:1, fillOpacity:1,
+          visible:true, effects:false, vectorMask:false, userMask:false, blend:"normal",
+          clipped:false, backdropDependent:false, content, ...overrides};
+}
+function doc(layers) { return {width:100,height:80,resolution:72,layers}; }
+
+test("a pass-through adjustment consumes the contributing lower stack once", () => {
+  const adjust = layer(3,{kind:"adjustment"});
+  const top = layer(4);
+  const group = layer(2,{kind:"group",children:[adjust]}, {blend:"passThrough"});
+  const plan = planDocument(doc([layer(1),group,top]));
+  assert.deepEqual(plan.rasters.map(r=>r.sourceIds), [[1,2],[4]]);
+  const isolated = planDocument(doc([layer(1),{...group,blend:"normal"},top]));
+  assert.deepEqual(isolated.rasters.map(r=>r.sourceIds), [[1],[3],[4]]);
+});
+test("a hidden clipping base and its clipped layers disappear together", () => {
+  const plan = planDocument(doc([layer(1),layer(2,undefined,{visible:false}),layer(3,undefined,{clipped:true})]));
+  assert.deepEqual(plan.rasters.map(r=>r.sourceIds), [[1]]);
+});
+test("a clipped adjustment uses its independent base", () => {
+  const plan = planDocument(doc([layer(1),layer(2),layer(3,{kind:"adjustment"},{clipped:true})]));
+  assert.deepEqual(plan.rasters.map(r=>r.sourceIds), [[1],[2,3]]);
+});
+test("XHTML uses parent-local positions, escaped names, actual trimmed image bounds", () => {
+  const input = doc([layer(1,{kind:"group",children:[layer(2)]})]);
+  const plan = planDocument(input);
+  const xml = emitSubset(input,plan,new Map([["ps-2",{file:"assets/2.png",bounds:{left:0,top:6,right:9,bottom:20}}]]));
+  assert.match(xml,/left:3px;top:2px;width:9px;height:14px/);
+  assert.match(xml,/name="A &amp; B"/);
+  assert.match(xml,/data-pagx-paint-order="fixed"/);
+  assert.throws(()=>emitSubset(input,plan,new Map()),/Missing capture/);
+});
+
+test("Photoshop point text uses its baseline, UTF-16 range, document resolution and raw name", () => {
+  const {readText} = require("../dist/core/ps-layers/descriptors");
+  const content = readText({textKey:"A & B",textShape:[{char:{_value:"paint"}}],
+    textClickPoint:{horizontal:{_unit:"percentUnit",_value:15},vertical:{_unit:"percentUnit",_value:40}},
+    textStyleRange:[{from:0,to:6,textStyle:{fontName:"Arial",size:{_unit:"pointsUnit",_value:12},
+      color:{red:0,grain:128,blue:0}}}]},bounds,{width:100,height:80,resolution:144});
+  assert.equal(content.runs[0].size,24);
+  const input=doc([layer(1,content)]);
+  const xml=emitSubset(input,planDocument(input),new Map());
+  assert.match(xml,/font-size="24"/);
+  assert.match(xml,/fill="#008000"/);
+  assert.match(xml,/A &amp; B<\/text>/);
+  assert.deepEqual(content.baseline,{x:15,y:32});
+});
+test("an effect uses the expanded Photoshop bounds even on a text layer", () => {
+  const input=doc([layer(1,{kind:"text",box:{left:1,top:2,right:3,bottom:4}}, {effects:true})]);
+  assert.deepEqual(planDocument(input).rasters[0].bounds,bounds);
+});

@@ -1,0 +1,87 @@
+import { Bounds, canvas, nonempty, PsDocument, PsLayer, TextContent, PathContent } from "../ps-layers/model";
+
+interface Base { id: string; name: string; bounds: Bounds }
+export interface Raster extends Base {
+  kind: "raster";
+  // Empty selection means the full Photoshop document composite.
+  sourceIds: number[];
+  read: "composite" | "isolated" | "pixels";
+  reason?: string;
+}
+export type Node = Raster | (Base & {kind: "text"; content: TextContent; opacity: number}) |
+  (Base & {kind: "path"; content: PathContent; opacity: number}) |
+  (Base & {kind: "group"; children: Node[]; opacity: number; isolated: boolean; background?: string});
+export interface Plan { nodes: Node[]; rasters: Raster[] }
+
+function needsBackdrop(layer: PsLayer): boolean {
+  if (layer.backdropDependent || (layer.blend !== "normal" && layer.blend !== "passThrough")) return true;
+  if (layer.content.kind === "adjustment") return !layer.clipped;
+  return layer.content.kind === "group" && layer.blend === "passThrough" &&
+    layer.content.children.some(c => c.visible && needsBackdrop(c));
+}
+
+export function planDocument(doc: PsDocument): Plan {
+  const extent = canvas(doc);
+  if (!nonempty(extent)) throw new Error("Invalid Photoshop canvas size");
+  const rasters: Raster[] = [];
+  function raster(id: string, name: string, bounds: Bounds, sourceIds: number[], read: Raster["read"], reason?: string): Raster {
+    const item: Raster = {kind:"raster", id, name, bounds, sourceIds, read, reason};
+    rasters.push(item);
+    return item;
+  }
+  function single(layer: PsLayer): Node | undefined {
+    const id = "ps-" + layer.id;
+    const {content, name} = layer;
+    const bounds = content.kind === "text" ? content.box : layer.bounds;
+    const base = {id, name, bounds};
+    if (!nonempty(bounds)) return;
+    const needsMask = layer.userMask || (layer.vectorMask && content.kind !== "path");
+    let reason: string | undefined;
+    if (needsMask || layer.effects || layer.fillOpacity !== 1) reason = "图层蒙版、样式或填充不透明度";
+    else if (content.kind === "appearance") reason = content.reason;
+    if (reason) return raster(id, name, layer.bounds, [layer.id], "isolated", reason);
+    if (content.kind === "group") {
+      return {...base, kind:"group", children:stack(content.children, bounds), opacity:layer.opacity,
+              isolated:layer.blend !== "passThrough", background:content.artboard?.background};
+    }
+    if (content.kind === "text") return {...base, kind:"text", content, opacity:layer.opacity};
+    if (content.kind === "path") return {...base, kind:"path", content, opacity:layer.opacity};
+    // Raw pixels contain no layer opacity. The isolated composite bakes it exactly once.
+    return raster(id, name, bounds, [layer.id], layer.opacity === 1 ? "pixels" : "isolated");
+  }
+  function stack(all: PsLayer[], scope: Bounds, root = false): Node[] {
+    // Form clipping chains before dropping hidden layers: an invisible base hides its clipped siblings.
+    const chains: PsLayer[][] = [];
+    for (const layer of all) {
+      if (layer.clipped && chains.length) chains[chains.length-1].push(layer);
+      else chains.push([layer]);
+    }
+    const visible = chains.filter(chain => chain[0].visible).map(chain => chain.filter(layer => layer.visible));
+    let lastBackdrop = -1;
+    visible.forEach((chain, index) => {
+      if (chain.some(needsBackdrop)) lastBackdrop = index;
+    });
+    const nodes: Node[] = [];
+    if (lastBackdrop >= 0) {
+      const prefix = visible.slice(0, lastBackdrop+1).flat();
+      const top = prefix[prefix.length-1];
+      const whole = root && lastBackdrop === visible.length-1;
+      nodes.push(raster("stack-" + top.id, top.name, scope, whole ? [] : prefix.map(l => l.id),
+                        whole ? "composite" : "isolated", "调整层或混合效果依赖下方图层"));
+    }
+    for (const chain of visible.slice(lastBackdrop+1)) {
+      if (chain.length > 1) {
+        nodes.push(raster("clip-" + chain[0].id, chain[0].name, scope, chain.map(l => l.id),
+                          "isolated", "剪贴链与基底共同合成"));
+      } else {
+        const node = single(chain[0]);
+        if (node) nodes.push(node);
+      }
+    }
+    return nodes;
+  }
+  const nodes = doc.compositeReason
+    ? [raster("composite", "Photoshop", extent, [], "composite", doc.compositeReason)]
+    : stack(doc.layers, extent, true);
+  return {nodes, rasters};
+}
