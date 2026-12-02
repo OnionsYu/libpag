@@ -24,6 +24,10 @@ export interface TextContent {
   wrap: boolean;
   // Single-line point text exposes an actual alphabetic baseline in Photoshop.
   baseline?: { x: number; y: number };
+  anchor?: { x: number; y: number };
+  matrix?: number[];
+  vertical?: boolean;
+  positions?: { x: number; y: number; run: TextRun }[];
 }
 export interface PathComponent {
   operation: "union" | "difference" | "intersect" | "xor";
@@ -68,7 +72,16 @@ export interface PathContent extends Geometry {
     outline?: Geometry;
   };
 }
+export type LayerMask = { density: number; feather: number } & (
+  { geometry: Geometry } | { src: string; bounds: Bounds; background: number }
+);
+export interface ImageContent {
+  kind: "image";
+  src: string;
+  bounds: Bounds;
+}
 export type Content =
+  | ImageContent
   | TextContent
   | PathContent
   | { kind: "group"; children: PsLayer[]; artboard?: { background: string } }
@@ -88,6 +101,7 @@ export interface PsLayer {
   clipped: boolean;
   userMask: boolean;
   vectorMask: boolean;
+  masks?: LayerMask[];
   effects: boolean;
   backdropDependent: boolean;
   content: Content;

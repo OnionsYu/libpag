@@ -115,6 +115,15 @@ def check_structure(scene, name):
             raise ValueError("missing editable title or embedded glyphs")
     if name == "typography" and ("Blue" not in texts or "Next line" not in texts or not tags["GlyphRun"]):
         raise ValueError("paragraph style ranges or line breaks lost")
+    if name == "typography":
+        if tags["Image"] or "Tilt" not in texts or "ABC" not in texts or not any(e.get("writingMode") == "vertical" for e in scene.iter("TextBox")):
+            raise ValueError("affine or vertical type was flattened")
+    if name in ("masks", "vector-mask"):
+        masks = [l for l in scene.iter("Layer") if l.get("mask")]
+        if len(masks) < (3 if name == "masks" else 1) or not tags["BlurFilter"]:
+            raise ValueError("mask and feather must remain independent")
+        if name == "masks" and not tags["Ellipse"] or name == "vector-mask" and not tags["Path"]:
+            raise ValueError("source vector geometry missing")
     if name == "international-type":
         original = ["中文 PAGX 07", "Cafe\u0301  &  <01>"]
         if texts != original:
@@ -155,8 +164,8 @@ def check_structure(scene, name):
         raise ValueError("expected 27 blend mode groups")
     if name == "adjustment-gallery" and len([n for n in names if n.startswith("Adjust ")]) != 11:
         raise ValueError("expected control and 11 adjustment groups")
-    if name == "warp-type" and ("On a curve" not in texts or not tags["Image"]):
-        raise ValueError("expected editable control and rendered warp")
+    if name == "warp-type" and ("On a curve" not in texts or not tags["Path"] or tags["Image"]):
+        raise ValueError("expected editable control and vector warp outline")
     if name == "deep-stack":
         for y in range(8):
             ancestry = "/".join(f"Layer[@name='Depth {d} pair {y // (2 ** d)}']" for d in (3, 2, 1))
@@ -206,6 +215,8 @@ def verify(args, folder):
             check_structure(scene, name)
             if name in ("type-72", "type-300", "typography", "international-type", "warp-type"):
                 good = mae <= 4 and similar_ink(reference, rendered)
+            elif name in ("masks", "vector-mask"):
+                good = mae <= 1 and peak <= 16 and changed == 0
             elif name == "mixed-scene":
                 good = mae <= 2 and changed <= 3
             elif name in ("paths", "fills", "compound-paths", "pattern-fill", "clipping", "group-backdrop", "blend-if"):
@@ -219,6 +230,8 @@ def verify(args, folder):
                 imported = folder / (name + "-roundtrip.pagx")
                 subprocess.run([args.pagx, "import", html, "--html-no-snapshot", "--images", "embed",
                                 "-o", imported], capture_output=True, check=True)
+                if scene.find(".//GlyphRun") is not None:
+                    subprocess.run([args.pagx, "embed", imported], check=True, capture_output=True)
                 imported_scene = ET.parse(imported).getroot()
                 if name in ("paths", "compound-paths", "fills", "pattern-fill"):
                     check_structure(imported_scene, name)
@@ -230,8 +243,19 @@ def verify(args, folder):
                                        check=True, capture_output=True)
                     subprocess.run([args.pagx, "render", "--scale", str(scale), "-o", second, imported],
                                    check=True, capture_output=True)
-                    delta = compare(premultiplied(first), premultiplied(second))
-                    if delta[0] > 0.5 or delta[2] > 1:
+                    direct, replay = premultiplied(first), premultiplied(second)
+                    delta = compare(direct, replay)
+                    if scene.find(".//GlyphRun") is not None:
+                        # Photoshop and the standalone CLI can resolve differently hinted system
+                        # outlines. Verify the source runs and glyph placement as well as coverage.
+                        def runs(root):
+                            return [(t.get("text"), t.get("fontFamily"), t.get("fontStyle"), t.get("fontSize"))
+                                    for t in root.iter("Text")]
+                        if runs(scene) != runs(imported_scene) or delta[0] > 1.5 or not similar_ink(
+                                direct.resize(reference.size, Image.Resampling.BOX),
+                                replay.resize(reference.size, Image.Resampling.BOX)):
+                            raise ValueError(f"subHTML {scale}x text differs: {delta}")
+                    elif delta[0] > 0.5 or delta[2] > 1:
                         raise ValueError(f"subHTML {scale}x render differs: {delta}")
                     # Resizing paths in Photoshop is scale-covariant. Resizing a PSD may keep
                     # stroke widths and gradient transforms fixed, so it is a different artwork.

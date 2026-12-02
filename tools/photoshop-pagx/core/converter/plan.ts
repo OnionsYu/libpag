@@ -6,9 +6,12 @@ import {
   PsLayer,
   TextContent,
   PathContent,
+  ImageContent,
+  LayerMask,
 } from "../ps-layers/model";
 
 interface Base {
+  masks?: LayerMask[];
   id: string;
   name: string;
   bounds: Bounds;
@@ -22,6 +25,7 @@ export interface Raster extends Base {
 }
 export type Node =
   | Raster
+  | (Base & { kind: "image"; content: ImageContent; opacity: number })
   | (Base & { kind: "text"; content: TextContent; opacity: number })
   | (Base & { kind: "path"; content: PathContent; opacity: number })
   | (Base & {
@@ -70,9 +74,10 @@ export function planDocument(doc: PsDocument): Plan {
     const id = "ps-" + layer.id;
     const { content, name } = layer;
     const bounds = content.kind === "text" ? content.box : layer.bounds;
-    const base = { id, name, bounds };
+    const base = { id, name, bounds, masks: layer.masks };
     if (!nonempty(bounds)) return;
-    const needsMask = layer.userMask || (layer.vectorMask && content.kind !== "path");
+    const needsMask =
+      !layer.masks && (layer.userMask || (layer.vectorMask && content.kind !== "path"));
     let reason: string | undefined;
     if (needsMask || layer.effects || layer.fillOpacity !== 1)
       reason = "图层蒙版、样式或填充不透明度";
@@ -98,6 +103,8 @@ export function planDocument(doc: PsDocument): Plan {
         background: content.artboard?.background,
       };
     }
+    if (content.kind === "image")
+      return { ...base, kind: "image", content, opacity: layer.opacity };
     if (content.kind === "text") return { ...base, kind: "text", content, opacity: layer.opacity };
     if (content.kind === "path") return { ...base, kind: "path", content, opacity: layer.opacity };
     // Raw pixels contain no layer opacity. The isolated composite bakes it exactly once.

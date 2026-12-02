@@ -4,9 +4,11 @@
   "private": true,
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test test/*.test.cjs"
+    "test": "npm run build && node --test test/*.test.cjs",
+    "build:vendor": "esbuild vendor/psd.cjs --bundle --platform=browser --format=cjs --target=es2020 --minify --outfile=dist/vendor/ag-psd.js"
   },
   "devDependencies": {
+    "esbuild": "0.25.12",
     "typescript": "5.9.3"
   },
   "dependencies": {

@@ -53,9 +53,10 @@ export function readText(
     shapes.length !== 1 ||
     !["box", "paint"].includes(type) ||
     (t.warp?.warpStyle?._value ?? "warpNone") !== "warpNone" ||
-    !identity(t.transform) ||
+    (t.transform &&
+      ![t.transform.xx, t.transform.xy, t.transform.yx, t.transform.yy].every(Number.isFinite)) ||
     !identity(shape.transform) ||
-    (t.orientation?._value ?? "horizontal") !== "horizontal" ||
+    !["horizontal", "vertical"].includes(t.orientation?._value ?? "horizontal") ||
     (shape.columnCount ?? 1) !== 1 ||
     (shape.rowCount ?? 1) !== 1 ||
     (t.kerningRange?.length ?? 0) > 0
@@ -168,5 +169,19 @@ export function readText(
       bottom: y + local.bottom,
     };
   if (!nonempty(box)) return appearance("文字边界无效");
-  return { kind: "text", box, align, runs, lineHeight, wrap: type === "box", baseline };
+  const vertical = t.orientation?._value === "vertical";
+  const tr = t.transform;
+  const matrix = identity(tr) ? undefined : [tr.xx, tr.xy, tr.yx, tr.yy, tr.tx || 0, tr.ty || 0];
+  return {
+    kind: "text",
+    box,
+    align,
+    runs,
+    lineHeight,
+    wrap: type === "box",
+    baseline: vertical ? undefined : baseline,
+    vertical,
+    matrix,
+    anchor: { x, y },
+  };
 }

@@ -312,7 +312,12 @@ static GlyphRun* CreateGlyphRunFromLayoutRun(
   bool hasTransforms = !tlRun.xforms.empty();
   glyphRun->positions.reserve(indices.size());
   for (auto idx : indices) {
-    if (idx < tlRun.positions.size()) {
+    if (idx < tlRun.xforms.size()) {
+      const auto& xf = tlRun.xforms[idx];
+      glyphRun->positions.push_back({xf.tx, xf.ty});
+      // Typesetter RSXforms use the glyph origin as their pivot.
+      glyphRun->anchors.push_back({-0.5f * tlRun.font.getAdvance(tlRun.glyphs[idx]), 0});
+    } else if (idx < tlRun.positions.size()) {
       glyphRun->positions.push_back({tlRun.positions[idx].x, tlRun.positions[idx].y});
     }
   }

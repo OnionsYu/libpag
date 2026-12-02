@@ -10,6 +10,8 @@ import {
 import { Descriptor, readText, rect, rgb } from "../core/ps-layers/descriptors";
 import { ColorStop, readShape } from "../core/ps-layers/shape";
 import { readMetadata } from "./metadata";
+import { independentMasks } from "./masks";
+import { positionedText } from "../core/ps-layers/typesetting";
 import { printOutline } from "./outline";
 import { sampleGradient } from "./gradient";
 import { Raster } from "../core/converter/plan";
@@ -157,6 +159,23 @@ export async function readDocument(
       const d = await properties(source.id, layer);
       const bounds = rect(layer.bounds);
       let content: Content;
+      let path: Descriptor | undefined;
+      if (d.hasVectorMask && d.vectorMaskEnabled !== false) {
+        const [v] = await ps.action.batchPlay(
+          [
+            {
+              _obj: "get",
+              _target: [
+                { _property: "pathContents" },
+                { _ref: "path", _enum: "path", _value: "vectorMask" },
+                ...layerRef(source.id, layer.id),
+              ],
+            },
+          ],
+          {},
+        );
+        if (v?._obj !== "error") path = v;
+      }
       if (layer.kind === "group") {
         let artboard;
         if (d.artboardEnabled && d.artboard) {
@@ -183,24 +202,28 @@ export async function readDocument(
             }
           }
         }
-      } else if (["solidColor", "gradientFill", "pattern"].includes(layer.kind)) {
-        let path: Descriptor | undefined;
-        if (d.hasVectorMask) {
-          const [result] = await ps.action.batchPlay(
-            [
-              {
-                _obj: "get",
-                _target: [
-                  { _property: "pathContents" },
-                  { _ref: "path", _enum: "path", _value: "vectorMask" },
-                  ...layerRef(source.id, layer.id),
-                ],
-              },
-            ],
-            {},
-          );
-          if (result?._obj !== "error") path = result;
+        if (content.kind === "text" && !content.baseline && !content.vertical) {
+          const meta = await getMetadata();
+          const index = meta.layers.get(layer.id)?.text?.index;
+          if (index !== undefined) content.positions = positionedText(content, meta.editors[index]);
         }
+        if (content.kind === "appearance") {
+          const colors = (d.textKey.textStyleRange || []).map((r: Descriptor) =>
+            rgb({ ...r.textStyle?.baseParentStyle, ...r.textStyle }.color),
+          );
+          if (colors[0] && colors.every((c: string) => c === colors[0])) {
+            try {
+              content = {
+                kind: "path",
+                fill: colors[0],
+                ...(await printOutline(source, layer, bounds, 1, ctx)),
+              };
+            } catch {
+              check(job, ctx);
+            }
+          }
+        }
+      } else if (["solidColor", "gradientFill", "pattern"].includes(layer.kind)) {
         try {
           const meta = await getMetadata();
           const sourceLayer = meta.layers.get(layer.id);
@@ -255,6 +278,24 @@ export async function readDocument(
       } else if (d.layerKind === 2) content = { kind: "adjustment" };
       else if (layer.kind === "pixel" || layer.isBackgroundLayer) content = { kind: "pixels" };
       else content = { kind: "appearance", reason: "保留 Photoshop 的 " + layer.kind + " 外观" };
+      let masks;
+      if (
+        (d.hasUserMask && d.userMaskEnabled !== false) ||
+        (d.hasVectorMask && d.vectorMaskEnabled !== false && content.kind !== "path")
+      ) {
+        try {
+          const meta = (await getMetadata()).layers.get(layer.id);
+          const masked =
+            meta && independentMasks(meta, d, path, content, canvas(doc), doc.resolution, addon);
+          if (masked) {
+            content = masked.content;
+            masks = masked.masks;
+            if (content.kind === "image") Object.assign(bounds, content.bounds);
+          }
+        } catch {
+          check(job, ctx);
+        }
+      }
       const blend = d.mode?._value ?? String(layer.blendMode);
       nodes.push({
         id: layer.id,
@@ -262,6 +303,7 @@ export async function readDocument(
         visible: layer.visible,
         bounds,
         contentBounds: rect(layer.boundsNoEffects),
+        masks,
         opacity: layer.opacity / 100,
         fillOpacity: layer.fillOpacity / 100,
         blend,

@@ -248,21 +248,16 @@ void GlyphRunRenderer::BuildTextBlob(Text* text, const tgfx::Matrix& inverseMatr
         }
 
         auto matrix = tgfx::Matrix::I();
-        matrix.preTranslate(-anchorX, -anchorY);
-        if (sx != 1.0f || sy != 1.0f) {
-          matrix.preScale(sx, sy);
-        }
+        matrix.preTranslate(posX + anchorX, posY + anchorY);
+        if (rotation != 0.0f) matrix.preRotate(rotation);
         if (skew != 0.0f) {
           float skewRadians = skew * static_cast<float>(M_PI) / 180.0f;
           auto skewMatrix = tgfx::Matrix::I();
           skewMatrix.setSkewX(-std::tan(skewRadians));
           matrix.preConcat(skewMatrix);
         }
-        if (rotation != 0.0f) {
-          matrix.preRotate(rotation);
-        }
-        matrix.preTranslate(anchorX, anchorY);
-        matrix.preTranslate(posX, posY);
+        matrix.preScale(sx, sy);
+        matrix.preTranslate(-anchorX, -anchorY);
         matrix.postConcat(inverseMatrix);
         glyphMatrices[i] = matrix;
       } else {

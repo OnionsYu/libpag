@@ -1048,13 +1048,14 @@ Element* SVGParserContext::convertPath(const std::shared_ptr<DOMNode>& element) 
 }
 // SVG default whitespace handling: newlines and tabs become spaces, consecutive spaces collapse
 // to one, and leading/trailing spaces are trimmed.
-static std::string NormalizeTextWhitespace(const std::string& text) {
+static std::string NormalizeTextWhitespace(const std::string& text, bool preserve) {
   std::string collapsed = text;
   for (auto& ch : collapsed) {
     if (ch == '\n' || ch == '\r' || ch == '\t') {
       ch = ' ';
     }
   }
+  if (preserve) return collapsed;
   std::string normalized;
   normalized.reserve(collapsed.size());
   bool previousWasSpace = true;
@@ -1143,13 +1144,13 @@ Group* SVGParserContext::convertText(const std::shared_ptr<DOMNode>& element,
   // <textPath> child turns the text into path-following text.
   std::vector<TextLine> emittedRuns;
   if (state.textPathElement) {
-    auto normalized = NormalizeTextWhitespace(state.textContent);
+    auto normalized = NormalizeTextWhitespace(state.textContent, inheritedStyle.xmlSpace == "preserve");
     if (!normalized.empty()) {
       emittedRuns.push_back(TextLine{x, y, normalized});
     }
   } else {
     for (const auto& line : state.lines) {
-      auto normalized = NormalizeTextWhitespace(line.text);
+      auto normalized = NormalizeTextWhitespace(line.text, inheritedStyle.xmlSpace == "preserve");
       if (!normalized.empty()) {
         emittedRuns.push_back(
             TextLine{line.startX, line.baseline, normalized, line.fill, line.fillOpacity});
@@ -2636,6 +2637,7 @@ InheritedStyle SVGParserContext::computeInheritedStyle(const std::shared_ptr<DOM
       {"font-stretch", &InheritedStyle::fontStretch},
       {"letter-spacing", &InheritedStyle::letterSpacing},
       {"text-anchor", &InheritedStyle::textAnchor},
+      {"xml:space", &InheritedStyle::xmlSpace},
   };
 
   for (const auto& [propName, memberPtr] : StyleProperties) {

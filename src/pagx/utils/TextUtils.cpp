@@ -101,22 +101,15 @@ static Matrix ComposeGlyphMatrix(const Glyph* glyph, const GlyphRun* run, size_t
     anchorY += run->anchors[i].y;
   }
 
-  glyphMatrix = Matrix::Translate(anchorX, anchorY) * glyphMatrix;
-  if (hasRotation) {
-    glyphMatrix = Matrix::Rotate(run->rotations[i]) * glyphMatrix;
-  }
+  glyphMatrix = Matrix::Translate(-anchorX, -anchorY) * Matrix::Scale(scale, scale);
+  if (hasGlyphScale) glyphMatrix = Matrix::Scale(run->scales[i].x, run->scales[i].y) * glyphMatrix;
   if (hasSkew) {
-    // Match GlyphRunRenderer::BuildTextBlob: skewX = -tan(angle). The
-    // sign is what makes positive skew tilt the glyph forward (top-right)
-    // once it's combined with the ascender-negative-Y glyph path coords.
     Matrix shear = {};
     shear.c = -std::tan(pag::DegreesToRadians(run->skews[i]));
     glyphMatrix = shear * glyphMatrix;
   }
-  if (hasGlyphScale) {
-    glyphMatrix = Matrix::Scale(run->scales[i].x, run->scales[i].y) * glyphMatrix;
-  }
-  glyphMatrix = Matrix::Translate(-anchorX, -anchorY) * glyphMatrix;
+  if (hasRotation) glyphMatrix = Matrix::Rotate(run->rotations[i]) * glyphMatrix;
+  glyphMatrix = Matrix::Translate(posX + anchorX, posY + anchorY) * glyphMatrix;
   return glyphMatrix;
 }
 

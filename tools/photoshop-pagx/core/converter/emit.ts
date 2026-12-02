@@ -1,5 +1,6 @@
 import { Bounds, PsDocument, TextRun } from "../ps-layers/model";
 import { cssFamily, el, Element, serialize } from "../subhtml/document";
+import { maskStyle } from "./mask";
 import { shapeElements } from "./shape";
 import { Node, Plan } from "./plan";
 
@@ -21,6 +22,30 @@ export function emitSubset(
   standalone = false,
 ): string {
   function emit(node: Node, x: number, y: number): Element[] {
+    if (!node.masks?.length) return emitContent(node, x, y);
+    const box = node.bounds,
+      children = emitContent(node, box.left, box.top);
+    if (!children.length) return [];
+    children[0].attributes.id = node.id + "-content";
+    delete children[0].attributes.name;
+    let result = children;
+    for (let i = node.masks.length - 1; i >= 0; i--) {
+      result = [
+        el(
+          "div",
+          {
+            ...(i === 0 ? { id: node.id, name: node.name } : {}),
+            style:
+              geometry(box, i === 0 ? x : box.left, i === 0 ? y : box.top) +
+              maskStyle(node.masks[i], box),
+          },
+          result,
+        ),
+      ];
+    }
+    return result;
+  }
+  function emitContent(node: Node, x: number, y: number): Element[] {
     const attrs = { id: node.id, name: node.name };
     const b = node.bounds;
     const w = b.right - b.left,
@@ -33,6 +58,16 @@ export function emitSubset(
     }
     let style = geometry(b, x, y);
     if (node.opacity !== 1) style += `opacity:${node.opacity};`;
+    if (node.kind === "image")
+      return [
+        el("img", {
+          ...attrs,
+          src: node.content.src,
+          style:
+            geometry(node.content.bounds, x, y) +
+            (node.opacity !== 1 ? `opacity:${node.opacity};` : ""),
+        }),
+      ];
     if (node.kind === "group") {
       if (node.isolated) style += "isolation:isolate;";
       if (node.background !== undefined)
@@ -45,8 +80,6 @@ export function emitSubset(
         ),
       ];
     }
-    const svg = (child: Element) =>
-      el("svg", { ...attrs, style, width: w, height: h, viewBox: `0 0 ${w} ${h}` }, [child]);
     if (node.kind === "path") {
       return [
         el(
@@ -57,26 +90,38 @@ export function emitSubset(
       ];
     }
     const t = node.content;
-    if (t.baseline) {
-      const run = t.runs[0];
-      const anchor = t.align === "right" ? "end" : t.align === "center" ? "middle" : "start";
+    if (t.matrix && t.anchor)
+      style += `transform-origin:${t.anchor.x - b.left}px ${t.anchor.y - b.top}px;transform:matrix(${t.matrix.join(",")});`;
+    if (t.positions || t.baseline) {
+      const anchor = t.positions
+        ? "start"
+        : t.align === "right"
+          ? "end"
+          : t.align === "center"
+            ? "middle"
+            : "start";
+      const positions = t.positions || [{ ...t.baseline!, run: t.runs[0] }];
       return [
-        svg(
-          el(
-            "text",
-            {
-              x: t.baseline.x - b.left,
-              y: t.baseline.y - b.top,
-              "text-anchor": anchor,
-              "xml:space": "preserve",
-              "font-family": run.family,
-              "font-size": run.size,
-              "font-weight": run.weight,
-              "font-style": run.italic ? "italic" : "normal",
-              "letter-spacing": run.tracking,
-              fill: run.color,
-            },
-            [run.text],
+        el(
+          "svg",
+          { ...attrs, style, width: w, height: h, viewBox: `0 0 ${w} ${h}` },
+          positions.map(({ x: bx, y: by, run }) =>
+            el(
+              "text",
+              {
+                x: bx - b.left,
+                y: by - b.top,
+                "text-anchor": anchor,
+                "xml:space": "preserve",
+                "font-family": run.family,
+                "font-size": run.size,
+                "font-weight": run.weight,
+                "font-style": run.italic ? "italic" : "normal",
+                "letter-spacing": run.tracking,
+                fill: run.color,
+              },
+              [run.text],
+            ),
           ),
         ),
       ];
@@ -90,7 +135,8 @@ export function emitSubset(
     }
     const paragraph =
       textStyle(t.runs[0]) +
-      `margin:0;width:${w}px;text-align:${t.align};line-height:${t.lineHeight}px;white-space:${t.wrap ? "pre-wrap" : "pre"};`;
+      (t.vertical ? `writing-mode:vertical-rl;height:${h}px;` : "") +
+      `margin:0;width:${w}px;text-align:${t.align};line-height:${t.vertical && !t.wrap ? w : t.lineHeight}px;white-space:${t.wrap ? "pre-wrap" : "pre"};`;
     return [el("div", { ...attrs, style }, [el("p", { style: paragraph }, children)])];
   }
   const body = el(

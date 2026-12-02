@@ -33,7 +33,7 @@ def build():
     vendor = dist / "vendor"
     vendor.mkdir(exist_ok=True)
     psd = HERE / "node_modules" / "ag-psd"
-    shutil.copy2(psd / "dist" / "bundle.js", vendor / "ag-psd.js")
+    run("npm.cmd" if system == "Windows" else "npm", "run", "build:vendor")
     shutil.copy2(psd / "LICENSE", vendor / "ag-psd-LICENSE")
     pdf = HERE / "node_modules" / "pdf-lib"
     shutil.copy2(pdf / "dist" / "pdf-lib.min.js", vendor / "pdf-lib.js")

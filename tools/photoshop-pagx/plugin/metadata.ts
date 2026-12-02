@@ -15,8 +15,9 @@ export async function readMetadata(doc: any, original?: any) {
       await doc.saveAs.psd(temporary, { layers: true, embedColorProfile: true }, true);
     }
     const data = await (original || temporary).read({ format: storage.formats.binary });
-    const psd: Psd = require("../vendor/ag-psd.js").readPsd(data, {
-      skipLayerImageData: true,
+    const reader = require("../vendor/ag-psd.js");
+    const psd: Psd = reader.readPsd(data, {
+      useRawData: true,
       skipCompositeImageData: true,
       skipThumbnail: true,
       skipLinkedFilesData: true,
@@ -31,7 +32,13 @@ export async function readMetadata(doc: any, original?: any) {
     }
     index(psd.children || []);
     const patterns = new Map<string, PatternInfo>((psd.patterns || []).map((p) => [p.id, p]));
-    return { layers, patterns };
+    let editors;
+    try {
+      editors = reader.textEditors(psd.engineData);
+    } catch {
+      editors = [];
+    }
+    return { layers, patterns, editors };
   } finally {
     if (temporary) await temporary.delete();
   }
