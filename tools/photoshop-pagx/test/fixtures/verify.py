@@ -119,7 +119,7 @@ def check_structure(scene, name):
         original = ["中文 PAGX 07", "Cafe\u0301  &  <01>"]
         if texts != original:
             raise ValueError(f"original text {original!r}, exported {texts!r}")
-    if name == "paths" and (tags["Path"] < 3 or not tags["Stroke"] or tags["Image"]):
+    if name == "paths" and (tags["Rectangle"] != 2 or tags["Ellipse"] != 1 or not tags["Stroke"] or tags["Image"]):
         raise ValueError("expected three vector paths and a vector stroke")
     if name == "empty" and (tags["Image"] or tags["Path"] or tags["Text"]):
         raise ValueError("empty scene acquired visible content")
@@ -128,17 +128,29 @@ def check_structure(scene, name):
             raise ValueError("duplicate names lost, or hidden/empty layer emitted")
         if scene.find(".//Layer[@name='Outer']/Layer[@name='Inner']/Layer[@name='Locked']") is None:
             raise ValueError("group hierarchy lost")
-    if name in ("clipping", "group-backdrop", "blend-if") and (not tags["Image"] or not tags["Path"]):
+    if name in ("clipping", "group-backdrop", "blend-if") and (not tags["Image"] or not any("marker" in n.lower() for n in names)):
         raise ValueError("expected composited content and independent vector marker")
     if name == "artboards" and sum(l.get("clipToBounds") == "true" for l in scene.iter("Layer")) != 2:
         raise ValueError("expected two clipped artboards")
-    if name == "mixed-scene" and (not tags["Path"] or not tags["Image"] or "Plate 07" not in texts):
+    if name == "mixed-scene" and (not tags["Ellipse"] or not tags["Image"] or "Plate 07" not in texts):
         raise ValueError("mixed scene lost its text, vector or raster content")
     if name in ("adjustment-stack", "adobe-rgb", "untagged", "gray", "cmyk", "lab", "indexed",
                 "bitmap", "rgb16", "rgb16-opaque", "rgb32") and (tags["Image"] != 1 or tags["Text"] or tags["Path"]):
         raise ValueError("expected one composited image")
-    if name == "compound-paths" and not (tags["Image"] or tags["Path"]):
-        raise ValueError("missing contours")
+    if name == "compound-paths":
+        if tags["Image"] or [e.get("mode") for e in scene.iter("MergePath")] != ["difference", "xor"]:
+            raise ValueError("expected the original subtract and XOR operands")
+    if name == "fills":
+        dashed = scene.find(".//Layer[@name='Inside dashed stroke']")
+        if (tags["Image"] or not tags["LinearGradient"] or not tags["RadialGradient"] or
+                not any(e.get("align") == "outside" for e in scene.iter("Stroke")) or
+                dashed is None or dashed.find(".//Path") is None):
+            raise ValueError("missing gradient, aligned stroke or Photoshop dash outline")
+    if name == "pattern-fill":
+        tile = scene.find(".//ImagePattern")
+        if (tags["Image"] != 1 or tags["ImagePattern"] != 1 or not tags["Ellipse"] or
+                tile.get("tileModeX") != "repeat" or tile.get("tileModeY") != "repeat"):
+            raise ValueError("expected one embedded repeat cell and the source ellipse")
     if name == "blend-modes" and len([n for n in names if n.startswith("Mode ")]) != 27:
         raise ValueError("expected 27 blend mode groups")
     if name == "adjustment-gallery" and len([n for n in names if n.startswith("Adjust ")]) != 11:
@@ -196,12 +208,38 @@ def verify(args, folder):
                 good = mae <= 4 and similar_ink(reference, rendered)
             elif name == "mixed-scene":
                 good = mae <= 2 and changed <= 3
-            elif name in ("paths", "clipping", "group-backdrop", "blend-if"):
+            elif name in ("paths", "fills", "compound-paths", "pattern-fill", "clipping", "group-backdrop", "blend-if"):
                 good = mae <= 0.5 and changed <= 2
             else:
                 good = peak <= 1
             if not good:
                 raise ValueError(metrics)
+            if args.roundtrip:
+                html = args.run / "exports" / (name + ".subset.html")
+                imported = folder / (name + "-roundtrip.pagx")
+                subprocess.run([args.pagx, "import", html, "--html-no-snapshot", "--images", "embed",
+                                "-o", imported], capture_output=True, check=True)
+                imported_scene = ET.parse(imported).getroot()
+                if name in ("paths", "compound-paths", "fills", "pattern-fill"):
+                    check_structure(imported_scene, name)
+                for scale in (1, 4):
+                    first = output if scale == 1 else folder / (name + "-4x.png")
+                    second = folder / (name + f"-roundtrip-{scale}x.png")
+                    if scale > 1:
+                        subprocess.run([args.pagx, "render", "--scale", str(scale), "-o", first, source],
+                                       check=True, capture_output=True)
+                    subprocess.run([args.pagx, "render", "--scale", str(scale), "-o", second, imported],
+                                   check=True, capture_output=True)
+                    delta = compare(premultiplied(first), premultiplied(second))
+                    if delta[0] > 0.5 or delta[2] > 1:
+                        raise ValueError(f"subHTML {scale}x render differs: {delta}")
+                    # Resizing paths in Photoshop is scale-covariant. Resizing a PSD may keep
+                    # stroke widths and gradient transforms fixed, so it is a different artwork.
+                    scaled = args.run / "reference-4x" / (name + ".png")
+                    if name == "compound-paths" and scale == 4 and scaled.exists():
+                        delta = compare(premultiplied(scaled), premultiplied(first))
+                        if delta[0] > 0.2 or delta[2] > 0.5:
+                            raise ValueError(f"4x Photoshop contours differ: {delta}")
             print(f"PASS {name:20} {metrics}")
         except (OSError, KeyError, ValueError, struct.error, ET.ParseError, subprocess.CalledProcessError) as exc:
             detail = exc.stderr.decode(errors="replace").strip() if isinstance(exc, subprocess.CalledProcessError) else str(exc)
@@ -214,6 +252,7 @@ def verify(args, folder):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path, help="The run-* folder inside the test plugin's PluginData")
+    parser.add_argument("--roundtrip", action="store_true", help="Reimport standalone subHTML and compare at 1x and 4x")
     parser.add_argument("--reference", type=Path, default=Path(__file__).resolve().parent / "reference")
     parser.add_argument("--pagx", default="pagx")
     parser.add_argument("--render-dir", type=Path, help="Keep rendered PNGs for inspection")

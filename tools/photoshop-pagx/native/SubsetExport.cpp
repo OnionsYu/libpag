@@ -21,6 +21,7 @@
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
+#include <sstream>
 #include <unordered_map>
 #ifdef _WIN32
 #include <windows.h>
@@ -30,6 +31,8 @@
 #include "pagx/HTMLImporter.h"
 #include "pagx/PAGXExporter.h"
 #include "pagx/SVGImporter.h"
+#include "pagx/svg/SVGPathParser.h"
+#include "renderer/ToTGFX.h"
 #include "pagx/utils/ImageFormatUtils.h"
 #include "pagx/utils/ImageMime.h"
 #include "pagx/utils/ImportLayerContents.h"
@@ -38,6 +41,32 @@
 
 namespace ps_export {
 namespace fs = std::filesystem;
+
+// Produce the browser path from the same ordered operands carried by the editable SVG.
+std::string CombinePaths(const std::string& operands) {
+  std::istringstream lines(operands);
+  std::string line;
+  tgfx::Path result;
+  while (std::getline(lines, line)) {
+    std::istringstream fields(line);
+    std::string mode, rule, data;
+    fields >> mode >> rule;
+    std::getline(fields, data);
+    auto path = pagx::ToTGFX(pagx::PathDataFromSVGString(data));
+    path.setFillType(rule == "evenodd" ? tgfx::PathFillType::EvenOdd : tgfx::PathFillType::Winding);
+    static const std::unordered_map<std::string, tgfx::PathOp> operations = {
+        {"union", tgfx::PathOp::Union}, {"difference", tgfx::PathOp::Difference},
+        {"intersect", tgfx::PathOp::Intersect}, {"xor", tgfx::PathOp::XOR}};
+    auto op = operations.find(mode);
+    if (op == operations.end() || !result.addPath(path, op->second)) {
+      throw std::runtime_error("Invalid compound path operation");
+    }
+  }
+  if (!result.toWinding()) throw std::runtime_error("Could not resolve compound fill rule");
+  auto data = pagx::PathDataFromSVGString("");
+  pagx::AppendPathDataFromTGFX(&data, result);
+  return pagx::PathDataToSVGString(data);
+}
 
 static void ExpandVectors(pagx::PAGXDocument* document, pagx::Layer* layer) {
   auto& directive = layer->importDirective;

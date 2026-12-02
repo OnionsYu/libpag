@@ -82,7 +82,13 @@ export async function exportDocument(
           activated = document.id;
           await activate(document.id);
           job.progress("正在读取 " + document.title, 0);
-          const snapshot = await readDocument(document, addon, job, ctx);
+          const snapshot = await readDocument(
+            document,
+            addon,
+            job,
+            ctx,
+            source.kind === "file" && !reused ? source.entry : undefined,
+          );
           const plan = planDocument(snapshot);
           const assets: Assets = new Map();
           for (let i = 0; i < plan.rasters.length; i++) {

@@ -25,6 +25,8 @@
 
 namespace ps_export {
 
+std::string CombinePaths(const std::string& operands);
+
 // The input XHTML and its assets/ directory belong to a single export job.
 std::vector<std::string> ExportSubset(const std::string& subsetPath, const std::string& outputPath);
 void PublishDocument(const std::string& outputPath, const std::string& content);

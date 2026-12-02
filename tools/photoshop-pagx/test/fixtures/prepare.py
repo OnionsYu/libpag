@@ -10,6 +10,9 @@ def main():
     parser.add_argument("destination", type=Path, help="Empty directory for the test plugin")
     parser.add_argument("--generate", action="store_true", help="Create new PSDs before replay")
     parser.add_argument("--case", dest="cases", action="append", help="Select a fixture by stem")
+    parser.add_argument("--roundtrip", action="store_true", help="Also export standalone subHTML")
+    parser.add_argument("--reference-scale", type=int, choices=(1, 4), default=1,
+                        help="Capture another reference from a resized layered Photoshop copy")
     args = parser.parse_args()
     here = Path(__file__).resolve().parent
     target = args.destination.resolve()
@@ -25,7 +28,8 @@ def main():
         shutil.copyfile(here / script, target / script)
     if not args.generate:
         shutil.copytree(here / "psd", target / "psd", ignore=shutil.ignore_patterns(".DS_Store"))
-    (target / "options.json").write_text(json.dumps({"generate": args.generate, "cases": args.cases}))
+    (target / "options.json").write_text(json.dumps({"generate": args.generate, "cases": args.cases,
+                                                    "roundtrip": args.roundtrip, "scale": args.reference_scale}))
     manifest = target / "manifest.json"
     data = json.loads(manifest.read_text())
     data.update(id="org.libpag.photoshop.fixturecorpus", name="PAGX PSD fixtures", main="run.js",

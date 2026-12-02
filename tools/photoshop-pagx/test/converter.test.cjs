@@ -180,3 +180,18 @@ test("paragraph runs preserve UTF-16 boundaries, explicit line breaks and color 
   assert.match(html, /中文😀<\/span><br\/><span/);
   assert.match(html, /color:#000064/);
 });
+
+test("compound operands preserve their order and the browser receives the resolved silhouette", () => {
+  const { readGeometry } = require("../dist/core/ps-layers/shape");
+  const origin = {left:0,top:0,right:40,bottom:40};
+  const contour = (op, left) => ({shapeOperation:{_value:op},subpathListKey:[{closedSubpath:true,
+    points:[[left,2],[left+4,2],[left+2,9]].map(([horizontal,vertical])=>({anchor:{horizontal,vertical}}))}]});
+  let combined;
+  const geom = readGeometry({pathContents:{pathComponents:[contour("add",2),contour("intersect",3),
+    contour("subtract",5),contour("xor",6)]}},origin,72,origin,(data)=>{combined=data;return "M3 2L5 2L4 9Z";});
+  assert.deepEqual(combined.split("\n").map(line=>line.split(" ")[0]),["union","intersect","difference","xor"]);
+  const input = doc([layer(7,{kind:"path",fill:"#123456",...geom})]);
+  const html = emitSubset(input,planDocument(input),new Map());
+  assert.match(html,/data-pagx-path-ops="union:ps-7-operand-0 intersect:ps-7-operand-1 difference:ps-7-operand-2 xor:ps-7-operand-3"/);
+  assert.ok(html.includes('d="M3 2L5 2L4 9Z"'));
+});

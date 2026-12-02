@@ -307,6 +307,9 @@
 - `<img>` 上的 `object-fit` 设置 `ImagePattern.scaleMode`：`fill`→`Stretch`、
   `contain`→`LetterBox`、`cover`→`Zoom`；`none` 与 `scale-down` 告警并降级为 `contain`。
   省略 `object-fit` 时默认 `Stretch`（CSS `fill`）。
+- 在内联 SVG 中，带 `data-pagx-path-ops="union:a difference:b"` 的 `path` 可引用同一 SVG 的 `defs` 中的路径。首个操作为 `union`，后续操作支持 `union`、`difference`、`intersect`、`xor`。标准 `d` 保存浏览器显示的最终轮廓。
+- `data-pagx-stroke-align="inside|outside"` 表示该描边的 SVG 宽度是原始宽度的两倍。对应元素的裁切或蒙版仅用于模拟对齐，其他蒙版应放在外层组上。
+- 使用 `data-pagx-image-tile="repeat"` 的用户坐标 `pattern` 可将填满一个单元的原始尺寸 `image` 还原为双向重复的 `ImagePattern`。`patternTransform` 保存单元的变换。
 - 内联 `<svg>...</svg>` 被原样捕获，写入宿主 `Layer` 的 `<svg>` 导入指令；`pagx verify`
   / `pagx resolve` 时展开。
 - `<img src="path.svg"/>` 视作外部导入：`Layer import="path.svg"/>`。

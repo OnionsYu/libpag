@@ -7,7 +7,11 @@ import {
   PsDocument,
   PsLayer,
 } from "../core/ps-layers/model";
-import { Descriptor, readShape, readText, rect, rgb } from "../core/ps-layers/descriptors";
+import { Descriptor, readText, rect, rgb } from "../core/ps-layers/descriptors";
+import { ColorStop, readShape } from "../core/ps-layers/shape";
+import { readMetadata } from "./metadata";
+import { printOutline } from "./outline";
+import { sampleGradient } from "./gradient";
 import { Raster } from "../core/converter/plan";
 import { Asset } from "../core/converter/emit";
 
@@ -17,6 +21,7 @@ export const uxp = require("uxp");
 export const storage = uxp.storage.localFileSystem;
 
 export interface Addon {
+  combinePaths(operands: string): string;
   exportSubset(input: string, destination: string): string[];
   writeSubHTML(destination: string, html: string): void;
   pixelsToDataURI(data: ArrayBuffer, width: number, height: number, channels: number): string;
@@ -86,7 +91,8 @@ const commonKeys = [
 async function properties(documentID: number, layer: any) {
   const keys = [...commonKeys];
   if (layer.kind === "text") keys.push("textKey");
-  if (layer.kind === "solidColor") keys.push("adjustment", "AGMStrokeStyleInfo", "fillEnabled");
+  if (["solidColor", "gradientFill", "pattern"].includes(layer.kind))
+    keys.push("adjustment", "AGMStrokeStyleInfo", "fillEnabled", "pathBounds", "keyOriginType");
   return play({
     _obj: "multiGet",
     _target: layerRef(documentID, layer.id),
@@ -115,6 +121,7 @@ export async function readDocument(
   addon: Addon,
   job: Job,
   ctx: any,
+  original?: any,
 ): Promise<PsDocument> {
   const doc: PsDocument = {
     width: source.width,
@@ -138,6 +145,11 @@ export async function readDocument(
     return doc;
   }
   const fonts = new Map<string, boolean>();
+  const gradients = new Map<string, ColorStop[]>();
+  let metadata: ReturnType<typeof readMetadata> | undefined;
+  function getMetadata() {
+    return (metadata ??= readMetadata(source, original));
+  }
   async function walk(layers: any): Promise<PsLayer[]> {
     const nodes: PsLayer[] = [];
     for (const layer of Array.from(layers).reverse() as any[]) {
@@ -171,7 +183,7 @@ export async function readDocument(
             }
           }
         }
-      } else if (layer.kind === "solidColor") {
+      } else if (["solidColor", "gradientFill", "pattern"].includes(layer.kind)) {
         let path: Descriptor | undefined;
         if (d.hasVectorMask) {
           const [result] = await ps.action.batchPlay(
@@ -189,7 +201,57 @@ export async function readDocument(
           );
           if (result?._obj !== "error") path = result;
         }
-        content = readShape(d, path, bounds, source.resolution);
+        try {
+          const meta = await getMetadata();
+          const sourceLayer = meta.layers.get(layer.id);
+          if (d.hasVectorMask && !sourceLayer?.vectorMask) throw Error("缺少矢量蒙版标志");
+          for (const paint of [d.adjustment?.[0], d.AGMStrokeStyleInfo?.strokeStyleContent]) {
+            if (paint?._obj === "gradientLayer") {
+              const key = JSON.stringify([paint.gradient, paint.gradientsInterpolationMethod]);
+              if (!gradients.has(key)) gradients.set(key, await sampleGradient(paint, ctx));
+            }
+          }
+          content = readShape(
+            d,
+            path,
+            bounds,
+            source.resolution,
+            canvas(doc),
+            (s) => addon.combinePaths(s),
+            {
+              gradient: (p) =>
+                gradients.get(JSON.stringify([p.gradient, p.gradientsInterpolationMethod])),
+              pattern: (id) => {
+                const tile = meta.patterns.get(id);
+                if (!tile) return;
+                const { w, h } = tile.bounds;
+                return {
+                  kind: "pattern",
+                  width: w,
+                  height: h,
+                  src: addon.pixelsToDataURI(tile.data.slice().buffer as ArrayBuffer, w, h, 4),
+                };
+              },
+            },
+            sourceLayer?.vectorMask,
+          );
+          if (
+            content.kind === "path" &&
+            content.stroke?.dashes.length &&
+            content.stroke.align !== "center"
+          ) {
+            content.stroke.outline = await printOutline(
+              source,
+              layer,
+              bounds,
+              content.fill === "none" ? 1 : 2,
+              ctx,
+            );
+          }
+        } catch (e) {
+          check(job, ctx);
+          content = { kind: "appearance", reason: "形状源数据不可用 · " + String(e) };
+        }
       } else if (d.layerKind === 2) content = { kind: "adjustment" };
       else if (layer.kind === "pixel" || layer.isBackgroundLayer) content = { kind: "pixels" };
       else content = { kind: "appearance", reason: "保留 Photoshop 的 " + layer.kind + " 外观" };
@@ -249,7 +311,10 @@ async function pixels(
     const buffer =
       bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer : bytes.slice().buffer;
     const pixels: [ArrayBuffer, number, number, number] = [
-      buffer as ArrayBuffer, image.width, image.height, image.components,
+      buffer as ArrayBuffer,
+      image.width,
+      image.height,
+      image.components,
     ];
     let src: string;
     if (assetFolder) {

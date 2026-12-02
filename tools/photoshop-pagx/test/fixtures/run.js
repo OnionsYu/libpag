@@ -65,6 +65,7 @@ async function run() {
   const psds = options.generate ? await runFolder.createFolder("psd") : await packed.getEntry("psd");
   const refs = await runFolder.createFolder("reference");
   const exports = await runFolder.createFolder("exports");
+  const enlarged = options.scale > 1 ? await runFolder.createFolder("reference-" + options.scale + "x") : null;
   const log = await runFolder.createFile("report.json");
   const inputs = options.cases || Object.keys(recipes);
   const before = Array.from(app.documents, (doc) => doc.id);
@@ -119,6 +120,13 @@ async function run() {
             }
             try {
               await reference(doc, await refs.createFile(id + ".png"), addon);
+              if (enlarged) {
+                const copy = await doc.duplicate("PAGX scaled reference", false);
+                try {
+                  await copy.resizeImage(doc.width * options.scale, doc.height * options.scale);
+                  await reference(copy, await enlarged.createFile(id + ".png"), addon);
+                } finally { await copy.closeWithoutSaving(); }
+              }
             } catch (error) {
               result.referenceError = String(error);
             }
@@ -129,6 +137,10 @@ async function run() {
         const output = await exports.createFile(id + ".pagx");
         result.export = await exportDocument({ kind: "file", entry }, output,
                                               { cancelled: false, progress() {} });
+        if (options.roundtrip) {
+          result.subHTML = await exportDocument({kind:"file", entry},
+            await exports.createFile(id + ".subset.html"), {cancelled:false, progress() {}}, "subhtml");
+        }
       } catch (error) {
         result.error = String(error);
         result.stack = error.stack;

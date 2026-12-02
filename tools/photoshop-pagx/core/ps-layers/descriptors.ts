@@ -1,11 +1,11 @@
-import { Bounds, Content, nonempty, PathContent, PsDocument, TextContent, TextRun } from "./model";
+import { Bounds, Content, nonempty, PsDocument, TextContent, TextRun } from "./model";
 
 // Action Manager descriptors have optional, kind-specific keys; normalize them only at this boundary.
 export type Descriptor = Record<string, any>;
 export function number(value: any): number {
   return typeof value === "number" ? value : typeof value?._value === "number" ? value._value : NaN;
 }
-function length(value: any, ppi: number): number {
+export function length(value: any, ppi: number): number {
   return number(value) * (value?._unit === "pointsUnit" ? ppi / 72 : 1);
 }
 export function rect(value: Descriptor | undefined, ppi = 72): Bounds {
@@ -169,72 +169,4 @@ export function readText(
     };
   if (!nonempty(box)) return appearance("文字边界无效");
   return { kind: "text", box, align, runs, lineHeight, wrap: type === "box", baseline };
-}
-
-export function readShape(
-  desc: Descriptor,
-  path: Descriptor | undefined,
-  box: Bounds,
-  ppi: number,
-): Content {
-  const fallback = appearance("复杂填充、描边或矢量路径");
-  const fill = rgb(desc.adjustment?.[0]?.color);
-  const stroke = desc.AGMStrokeStyleInfo;
-  if (
-    !fill ||
-    desc.vectorMaskEnabled === false ||
-    number(desc.vectorMaskDensity ?? 255) !== 255 ||
-    number(desc.vectorMaskFeather ?? 0) !== 0
-  )
-    return fallback;
-  let outline: PathContent["stroke"];
-  if (stroke?.strokeEnabled) {
-    const color = rgb(stroke.strokeStyleContent?.color);
-    const width = length(stroke.strokeStyleLineWidth, ppi);
-    if (
-      !color ||
-      !(width > 0) ||
-      stroke.strokeStyleLineAlignment?._value !== "strokeStyleAlignCenter" ||
-      stroke.strokeStyleLineDashSet?.length ||
-      number(stroke.strokeStyleOpacity ?? 100) !== 100
-    )
-      return fallback;
-    outline = { color, width };
-  }
-  const components: Descriptor[] = path?.pathContents?.pathComponents ?? [];
-  const parts = components[0]?.subpathListKey;
-  if (
-    components.length !== 1 ||
-    parts?.length !== 1 ||
-    components[0].shapeOperation?._value !== "add"
-  )
-    return fallback;
-  const sub = parts[0];
-  const points: Descriptor[] = sub.points ?? [];
-  if (!sub.closedSubpath || points.length < 2) return fallback;
-  const xy = (p: Descriptor | undefined) => [
-    length(p?.horizontal, ppi) - box.left,
-    length(p?.vertical, ppi) - box.top,
-  ];
-  const coords = points.map((p) => ({
-    a: xy(p.anchor),
-    f: xy(p.forward ?? p.anchor),
-    b: xy(p.backward ?? p.anchor),
-  }));
-  if (coords.some((p) => [...p.a, ...p.f, ...p.b].some((v) => !Number.isFinite(v))))
-    return fallback;
-  const commands = ["M " + coords[0].a.join(" ")];
-  for (let i = 0; i < coords.length; i++) {
-    const p = coords[i],
-      next = coords[(i + 1) % coords.length];
-    commands.push("C " + [...p.f, ...next.b, ...next.a].join(" "));
-  }
-  commands.push("Z");
-  return {
-    kind: "path",
-    d: commands.join(" "),
-    fill: desc.fillEnabled === false || stroke?.fillEnabled === false ? "none" : fill,
-    rule: "nonzero",
-    stroke: outline,
-  };
 }

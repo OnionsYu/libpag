@@ -25,13 +25,48 @@ export interface TextContent {
   // Single-line point text exposes an actual alphabetic baseline in Photoshop.
   baseline?: { x: number; y: number };
 }
-export interface PathContent {
-  kind: "path";
-  // Path commands in local pixels relative to bounds.left/top.
-  d: string;
-  fill: string;
+export interface PathComponent {
+  operation: "union" | "difference" | "intersect" | "xor";
   rule: "nonzero" | "evenodd";
-  stroke?: { color: string; width: number };
+  d: string;
+}
+export interface Geometry {
+  d: string;
+  rule: "nonzero" | "evenodd";
+  components?: PathComponent[];
+  primitive?: { type: "rect" | "ellipse"; bounds: Bounds; radius?: number };
+}
+export interface GradientPaint {
+  kind: "linear" | "radial";
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+  stops: { offset: number; color: string; alpha: number }[];
+}
+export interface TilePaint {
+  kind: "pattern";
+  src: string;
+  width: number;
+  height: number;
+  matrix: number[];
+}
+export type Paint = string | GradientPaint | TilePaint;
+export interface PathContent extends Geometry {
+  kind: "path";
+  fill: Paint;
+  stroke?: {
+    color: Paint;
+    width: number;
+    align: "inside" | "center" | "outside";
+    cap: "butt" | "round" | "square";
+    join: "miter" | "round" | "bevel";
+    miter: number;
+    alpha: number;
+    dashes: number[];
+    offset: number;
+    outline?: Geometry;
+  };
 }
 export type Content =
   | TextContent

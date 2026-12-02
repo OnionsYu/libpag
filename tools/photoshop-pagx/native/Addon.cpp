@@ -39,6 +39,22 @@ std::string ReadString(addon_env env, addon_value value) {
   return text;
 }
 
+addon_value CombinePaths(addon_env env, addon_callback_info info) {
+  try {
+    addon_value arg = nullptr;
+    size_t argc = 1;
+    Require(UxpAddonApis.uxp_addon_get_cb_info(env, info, &argc, &arg, nullptr, nullptr));
+    if (argc != 1) throw std::runtime_error("Expected path operands");
+    auto path = ps_export::CombinePaths(ReadString(env, arg));
+    addon_value result = nullptr;
+    Require(UxpAddonApis.uxp_addon_create_string_utf8(env, path.data(), path.size(), &result));
+    return result;
+  } catch (const std::exception& e) {
+    UxpAddonApis.uxp_addon_throw_error(env, nullptr, e.what());
+    return nullptr;
+  }
+}
+
 addon_value ExportSubset(addon_env env, addon_callback_info info) {
   try {
     addon_value args[2] = {};
@@ -160,6 +176,8 @@ addon_value SameFile(addon_env env, addon_callback_info info) {
 
 addon_value Init(addon_env env, addon_value exports, const addon_apis& api) {
   addon_value fn = nullptr;
+  Require(api.uxp_addon_create_function(env, "combinePaths", 12, CombinePaths, nullptr, &fn));
+  Require(api.uxp_addon_set_named_property(env, exports, "combinePaths", fn));
   Require(api.uxp_addon_create_function(env, "exportSubset", 12, ExportSubset, nullptr, &fn));
   Require(api.uxp_addon_set_named_property(env, exports, "exportSubset", fn));
   Require(api.uxp_addon_create_function(env, "savePixels", 10, SavePixels, nullptr, &fn));

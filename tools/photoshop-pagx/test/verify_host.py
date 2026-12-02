@@ -43,7 +43,9 @@ def compare(folder, name, renderer, temporary, tolerance):
         assert any(text.get("text") == "PAGX Title" for text in xml.iter("Text"))
         assert xml.find(".//GlyphRun") is not None and xml.find(".//Glyph") is not None
     elif name == "modified":
-        assert xml.find(".//Path") is not None and xml.find(".//Image") is not None
+        assert any(l.get("id", "").startswith("ps-") and l.find(".//ImagePattern") is None
+                   and any(e.tag in ("Rectangle", "Ellipse", "Path") for e in l.iter())
+                   for l in xml.iter("Layer")) and xml.find(".//Image") is not None
     elif name == "artboards":
         assert sum(layer.get("clipToBounds") == "true" for layer in xml.iter("Layer")) == 2
 

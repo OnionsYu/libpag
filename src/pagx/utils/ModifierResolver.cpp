@@ -55,40 +55,6 @@ static float SignedPow(float base, float exp) {
 // resolved tgfx::Path round-trip.
 //==============================================================================
 
-static void AppendPathDataFromTGFX(PathData* out, const tgfx::Path& tp) {
-  for (auto& seg : tp) {
-    switch (seg.verb) {
-      case tgfx::PathVerb::Move:
-        out->moveTo(seg.points[0].x, seg.points[0].y);
-        break;
-      case tgfx::PathVerb::Line:
-        out->lineTo(seg.points[1].x, seg.points[1].y);
-        break;
-      case tgfx::PathVerb::Quad:
-        out->quadTo(seg.points[1].x, seg.points[1].y, seg.points[2].x, seg.points[2].y);
-        break;
-      case tgfx::PathVerb::Conic: {
-        // PathData has no conic verb; flatten to a small fan of quads.
-        auto quads = tgfx::Path::ConvertConicToQuads(seg.points[0], seg.points[1], seg.points[2],
-                                                     seg.conicWeight, 1);
-        for (size_t i = 1; i + 1 < quads.size(); i += 2) {
-          out->quadTo(quads[i].x, quads[i].y, quads[i + 1].x, quads[i + 1].y);
-        }
-        break;
-      }
-      case tgfx::PathVerb::Cubic:
-        out->cubicTo(seg.points[1].x, seg.points[1].y, seg.points[2].x, seg.points[2].y,
-                     seg.points[3].x, seg.points[3].y);
-        break;
-      case tgfx::PathVerb::Close:
-        out->close();
-        break;
-      case tgfx::PathVerb::Done:
-        break;
-    }
-  }
-}
-
 static PathData* MakePathDataFromTGFX(PAGXDocument* doc, const tgfx::Path& tp) {
   auto* pd = doc->makeNode<PathData>();
   AppendPathDataFromTGFX(pd, tp);

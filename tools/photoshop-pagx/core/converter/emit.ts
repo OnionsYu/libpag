@@ -1,5 +1,6 @@
 import { Bounds, PsDocument, TextRun } from "../ps-layers/model";
 import { cssFamily, el, Element, serialize } from "../subhtml/document";
+import { shapeElements } from "./shape";
 import { Node, Plan } from "./plan";
 
 export interface Asset {
@@ -13,7 +14,12 @@ function geometry(box: Bounds, x: number, y: number): string {
 function textStyle(run: TextRun): string {
   return `font-family:${cssFamily(run.family)};font-size:${run.size}px;font-weight:${run.weight};font-style:${run.italic ? "italic" : "normal"};color:${run.color};letter-spacing:${run.tracking}px;`;
 }
-export function emitSubset(doc: PsDocument, plan: Plan, assets: Assets, standalone = false): string {
+export function emitSubset(
+  doc: PsDocument,
+  plan: Plan,
+  assets: Assets,
+  standalone = false,
+): string {
   function emit(node: Node, x: number, y: number): Element[] {
     const attrs = { id: node.id, name: node.name };
     const b = node.bounds;
@@ -42,15 +48,11 @@ export function emitSubset(doc: PsDocument, plan: Plan, assets: Assets, standalo
     const svg = (child: Element) =>
       el("svg", { ...attrs, style, width: w, height: h, viewBox: `0 0 ${w} ${h}` }, [child]);
     if (node.kind === "path") {
-      const { d, fill, rule, stroke } = node.content;
       return [
-        svg(
-          el("path", {
-            d,
-            fill,
-            "fill-rule": rule,
-            ...(stroke ? { stroke: stroke.color, "stroke-width": stroke.width } : {}),
-          }),
+        el(
+          "svg",
+          { ...attrs, style, width: w, height: h, viewBox: `0 0 ${w} ${h}` },
+          shapeElements(node.content, node.id, w, h),
         ),
       ];
     }

@@ -30,6 +30,14 @@ def build():
     run("cmake", "--build", directory, "--target", "photoshop-pagx-addon", "photoshop-pagx-check")
     run("npm.cmd" if system == "Windows" else "npm", "run", "build")
     dist = HERE / "dist"
+    vendor = dist / "vendor"
+    vendor.mkdir(exist_ok=True)
+    psd = HERE / "node_modules" / "ag-psd"
+    shutil.copy2(psd / "dist" / "bundle.js", vendor / "ag-psd.js")
+    shutil.copy2(psd / "LICENSE", vendor / "ag-psd-LICENSE")
+    pdf = HERE / "node_modules" / "pdf-lib"
+    shutil.copy2(pdf / "dist" / "pdf-lib.min.js", vendor / "pdf-lib.js")
+    shutil.copy2(pdf / "LICENSE.md", vendor / "pdf-lib-LICENSE")
     for file in ("manifest.json", "index.html", "main.js"):
         shutil.copy2(HERE / file, dist / file)
     shutil.copytree(HERE / "icons", dist / "icons", dirs_exist_ok=True)

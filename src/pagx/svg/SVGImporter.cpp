@@ -29,6 +29,7 @@
 #include "pagx/nodes/AnimationObject.h"
 #include "pagx/nodes/Channel.h"
 #include "pagx/nodes/Image.h"
+#include "pagx/nodes/MergePath.h"
 #include "pagx/nodes/SolidColor.h"
 #include "pagx/svg/SVGBlendMode.h"
 #include "pagx/svg/SVGCssRules.h"
@@ -597,7 +598,10 @@ Layer* SVGParserContext::convertToLayer(const std::shared_ptr<DOMNode>& element,
     }
   }
 
-  layer = applyMaskReferences(layer, element, depth);
+  // An aligned stroke has a double-width, masked browser rendering. Its dedicated SVG mask
+  // is consumed here; additional author masks belong on the enclosing group.
+  auto align = getAttribute(element, "data-pagx-stroke-align");
+  if (align != "inside" && align != "outside") layer = applyMaskReferences(layer, element, depth);
   registerAnimatedElement(element, layer, contentLayer);
   return layer;
 }
@@ -802,6 +806,38 @@ Layer* SVGParserContext::createMarkerLayer(const std::string& markerId, const Ma
   return viewport;
 }
 
+// Standard SVG draws the resolved d. The optional operands keep boolean operations editable
+// when a subHTML document is imported back into PAGX.
+bool SVGParserContext::readPathOperations(const std::shared_ptr<DOMNode>& element,
+                                          std::vector<Element*>& contents) {
+  auto operations = getAttribute(element, "data-pagx-path-ops");
+  if (operations.empty() || element->name != "path") return false;
+  std::istringstream input(operations);
+  std::vector<std::pair<MergePathMode, std::shared_ptr<DOMNode>>> operands;
+  std::string token;
+  while (input >> token) {
+    auto split = token.find(':');
+    if (split == std::string::npos) return false;
+    auto mode = token.substr(0, split);
+    auto it = _defs.find(token.substr(split + 1));
+    if (it == _defs.end() || it->second->name != "path" ||
+        (mode != "union" && mode != "difference" && mode != "intersect" && mode != "xor")) {
+      return false;
+    }
+    operands.emplace_back(MergePathModeFromString(mode), it->second);
+  }
+  if (operands.empty() || operands.front().first != MergePathMode::Union) return false;
+  for (size_t i = 0; i < operands.size(); ++i) {
+    contents.push_back(convertPath(operands[i].second));
+    if (i > 0) {
+      auto merge = _document->makeNode<MergePath>();
+      merge->mode = operands[i].first;
+      contents.push_back(merge);
+    }
+  }
+  return true;
+}
+
 void SVGParserContext::convertChildren(const std::shared_ptr<DOMNode>& element,
                                        std::vector<Element*>& contents,
                                        const InheritedStyle& inheritedStyle,
@@ -831,9 +867,9 @@ void SVGParserContext::convertChildren(const std::shared_ptr<DOMNode>& element,
     }
   }
 
-  auto shapeElement = convertElement(element);
-  if (shapeElement) {
-    contents.push_back(shapeElement);
+  if (!readPathOperations(element, contents)) {
+    auto shapeElement = convertElement(element);
+    if (shapeElement) contents.push_back(shapeElement);
   }
 
   if (!skipFillStroke) {
@@ -1855,6 +1891,37 @@ Layer* SVGParserContext::convertPatternPaint(const std::shared_ptr<DOMNode>& ele
   maskStyle.fill = stroke ? "none" : "white";
   maskStyle.stroke = stroke ? "white" : "none";
   convertChildren(element, mask->contents, maskStyle);
+  // A single image covering the repeat cell needs one shader, independent of canvas size.
+  auto image = content->getFirstChild();
+  if (attribute("data-pagx-image-tile") == "repeat" && !objectUnits && !objectContent &&
+      viewBox.empty() && image && image->name == "image" && !image->getNextSibling() &&
+      x == 0 && y == 0 && parseLength(getAttribute(image, "width"), viewportWidth) == width &&
+      parseLength(getAttribute(image, "height"), viewportHeight) == height &&
+      std::all_of(image->attributes.begin(), image->attributes.end(), [](const auto& attr) {
+        return attr.name == "href" || attr.name == "xlink:href" || attr.name == "width" ||
+               attr.name == "height";
+      })) {
+    auto resource = registerImageResource(getHrefAttribute(image));
+    int iw = 0, ih = 0;
+    if (resource && GetImageDimensions(resource, &iw, &ih) && iw == width && ih == height) {
+      auto shader = _document->makeNode<ImagePattern>();
+      shader->image = resource;
+      shader->scaleMode = ScaleMode::None;
+      shader->matrix = tileMatrix;
+      shader->tileModeX = shader->tileModeY = TileMode::Repeat;
+      mask->id.clear();
+      mask->visible = true;
+      mask->includeInLayout = true;
+      for (auto item : mask->contents) {
+        if (item->nodeType() == NodeType::Fill) {
+          static_cast<Fill*>(item)->color = shader;
+        } else if (item->nodeType() == NodeType::Stroke) {
+          static_cast<Stroke*>(item)->color = shader;
+        }
+      }
+      return mask;
+    }
+  }
   auto coverage = geometryPath(element);
   bool hasPainter = false;
   for (auto item : mask->contents) {
@@ -2239,7 +2306,10 @@ void SVGParserContext::addFillStroke(const std::shared_ptr<DOMNode>& element,
       strokeNode->color = solidColor;
     }
 
-    strokeNode->width = parsedStrokeWidth;
+    auto alignment = getAttribute(element, "data-pagx-stroke-align");
+    bool aligned = alignment == "inside" || alignment == "outside";
+    strokeNode->width = aligned ? parsedStrokeWidth * 0.5f : parsedStrokeWidth;
+    if (aligned) strokeNode->align = alignment == "inside" ? StrokeAlign::Inside : StrokeAlign::Outside;
 
     std::string strokeLinecap = getAttribute(element, "stroke-linecap");
     if (strokeLinecap.empty()) {

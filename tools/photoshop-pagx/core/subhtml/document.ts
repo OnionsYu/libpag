@@ -1,6 +1,29 @@
 // A deliberately small authoring surface of spec/html_subset.zh_CN.md.
 export type Tag =
-  | "html" | "head" | "meta" | "body" | "div" | "p" | "span" | "br" | "svg" | "path" | "text" | "img";
+  | "defs"
+  | "g"
+  | "rect"
+  | "ellipse"
+  | "clipPath"
+  | "mask"
+  | "use"
+  | "image"
+  | "pattern"
+  | "linearGradient"
+  | "radialGradient"
+  | "stop"
+  | "html"
+  | "head"
+  | "meta"
+  | "body"
+  | "div"
+  | "p"
+  | "span"
+  | "br"
+  | "svg"
+  | "path"
+  | "text"
+  | "img";
 export type Attributes = Record<string, string | number>;
 export interface Element {
   tag: Tag;

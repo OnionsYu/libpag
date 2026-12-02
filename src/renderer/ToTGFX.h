@@ -83,6 +83,8 @@ Rect FromTGFX(const tgfx::Rect& rect);
 
 tgfx::Path ToTGFX(const PathData& pathData);
 
+void AppendPathDataFromTGFX(PathData* out, const tgfx::Path& path);
+
 tgfx::LineCap ToTGFX(LineCap cap);
 
 tgfx::LineJoin ToTGFX(LineJoin join);

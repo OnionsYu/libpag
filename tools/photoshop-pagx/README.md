@@ -76,6 +76,12 @@ uxp plugin package --apps PS \
 
 本机安装包位于 `build/package/org.libpag.photoshop.pagx_PS.ccx`。开发实例卸载后，可双击 CCX 或使用 Adobe Unified Plugin Installer Agent 安装。macOS 默认使用本机临时签名。构建正式发行版时，通过 `PAGX_CODESIGN_IDENTITY` 指定 Developer ID，并按 Adobe 指引完成公证和目标架构验证。[Adobe 打包指南](https://developer.adobe.com/uxp/guides/how-to/distribution/package/) · [安装方式](https://developer.adobe.com/uxp/guides/how-to/distribution/install/)
 
+## 矢量形状与填充
+
+源矩形和椭圆在形状参数与路径对应时保留为 PAGX 基元。一般轮廓保留贝塞尔控制点和闭合状态。复合路径保留原始操作顺序，浏览器使用同一组操作计算出的轮廓。线性、径向和镜像渐变保留色标与透明度，插件从 Photoshop 读取一维颜色曲线以还原其中点和插值方式。图案保留一个内嵌重复单元、缩放、旋转和相位。
+
+实线描边保留宽度、对齐、端帽和连接。对于 Photoshop 在内侧或外侧单独排布的虚线，插件读取临时单层印刷副本中的贝塞尔轮廓，并将填充和描边绘制为独立矢量。临时副本在导出结束时关闭。
+
 ## 分层验证
 
 可直接打开的分层 PSD、Photoshop 参考 PNG、特性矩阵和逐例验收结果见 [PSD 导出回归样本](test/fixtures/README.md)。其中包含独立的点文字、复合路径、剪贴、混合、调整层、智能对象、颜色模式和跨特性的组合稿。
