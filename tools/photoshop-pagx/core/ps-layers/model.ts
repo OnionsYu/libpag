@@ -41,7 +41,7 @@ export interface Geometry {
   primitive?: { type: "rect" | "ellipse"; bounds: Bounds; radius?: number };
 }
 export interface GradientPaint {
-  kind: "linear" | "radial";
+  kind: "linear" | "radial" | "conic" | "diamond";
   x: number;
   y: number;
   dx: number;
@@ -59,6 +59,22 @@ export type Paint = string | GradientPaint | TilePaint;
 export interface PathContent extends Geometry {
   kind: "path";
   fill: Paint;
+  shapeMask?: LayerMask;
+  effects?: {
+    fillOpacity: number;
+    overlays: { color: Paint; alpha: number }[];
+    shadows: {
+      inner: boolean;
+      color: string;
+      alpha: number;
+      blend: string;
+      dx: number;
+      dy: number;
+      sigma: number;
+      knockout: boolean;
+    }[];
+    frame?: PathContent["stroke"];
+  };
   stroke?: {
     color: Paint;
     width: number;

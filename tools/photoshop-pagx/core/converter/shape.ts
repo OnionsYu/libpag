@@ -1,3 +1,4 @@
+import { extendedGradient } from "./gradient";
 import { Geometry, Paint, PathContent } from "../ps-layers/model";
 import { Attributes, el, Element } from "../subhtml/document";
 
@@ -28,6 +29,10 @@ export function shapeElements(
   function paint(value: Paint, name: string) {
     if (typeof value === "string") return value;
     const key = id + "-" + name;
+    if (value.kind === "conic" || value.kind === "diamond") {
+      defs.push(...extendedGradient(value, key, width, height));
+      return "url(#" + key + ")";
+    }
     if (value.kind === "pattern") {
       defs.push(
         el(

@@ -1,6 +1,7 @@
 import { Bounds, PsDocument, TextRun } from "../ps-layers/model";
 import { cssFamily, el, Element, serialize } from "../subhtml/document";
 import { maskStyle } from "./mask";
+import { styledShape } from "./effects";
 import { shapeElements } from "./shape";
 import { Node, Plan } from "./plan";
 
@@ -19,7 +20,7 @@ export function emitScene(plan: Plan, assets: Assets): Element[] {
   function emit(node: Node, x: number, y: number): Element[] {
     if (!node.masks?.length) return emitContent(node, x, y);
     const box = node.bounds,
-      children = emitContent(node, box.left, box.top);
+      children = emitContent({ ...node, blendMode: undefined, opacity: 1 }, box.left, box.top);
     if (!children.length) return [];
     children[0].attributes.id = node.id + "-content";
     delete children[0].attributes.name;
@@ -32,7 +33,8 @@ export function emitScene(plan: Plan, assets: Assets): Element[] {
             ...(i === 0 ? { id: node.id, name: node.name } : {}),
             style:
               geometry(box, i === 0 ? x : box.left, i === 0 ? y : box.top) +
-              maskStyle(node.masks[i], box),
+              maskStyle(node.masks[i], box) +
+              (i === 0 ? compositing(node) : ""),
           },
           result,
         ),
@@ -40,9 +42,14 @@ export function emitScene(plan: Plan, assets: Assets): Element[] {
     }
     return result;
   }
+  function compositing(node: Node): string {
+    return (
+      (node.blendMode ? `mix-blend-mode:${node.blendMode};` : "") +
+      (node.opacity !== undefined && node.opacity !== 1 ? `opacity:${node.opacity};` : "")
+    );
+  }
   function emitContent(node: Node, x: number, y: number): Element[] {
     const attrs = { id: node.id, name: node.name };
-    const blend = node.blendMode ? `mix-blend-mode:${node.blendMode};` : "";
     const b = node.bounds;
     const w = b.right - b.left,
       h = b.bottom - b.top;
@@ -54,15 +61,11 @@ export function emitScene(plan: Plan, assets: Assets): Element[] {
         el("img", {
           ...attrs,
           src: asset.src,
-          style:
-            geometry(asset.bounds, x, y) +
-            blend +
-            (node.opacity !== undefined && node.opacity !== 1 ? `opacity:${node.opacity};` : ""),
+          style: geometry(asset.bounds, x, y) + compositing(node),
         }),
       ];
     }
-    let style = geometry(b, x, y) + blend;
-    if (node.opacity !== 1) style += `opacity:${node.opacity};`;
+    let style = geometry(b, x, y) + compositing(node);
     if (node.kind === "instance") {
       const { source, matrix } = node.content;
       const m = matrix.slice(),
@@ -77,8 +80,8 @@ export function emitScene(plan: Plan, assets: Assets): Element[] {
       m[pos] -= x;
       m[pos + 1] -= y;
       const style =
-        `position:absolute;left:0;top:0;width:${source.width}px;height:${source.height}px;transform-origin:0 0;transform:${m.length === 6 ? "matrix" : "matrix3d"}(${m.join(",")});opacity:${node.opacity};` +
-        blend;
+        `position:absolute;left:0;top:0;width:${source.width}px;height:${source.height}px;transform-origin:0 0;transform:${m.length === 6 ? "matrix" : "matrix3d"}(${m.join(",")});` +
+        compositing(node);
       return [
         el(
           "div",
@@ -92,9 +95,7 @@ export function emitScene(plan: Plan, assets: Assets): Element[] {
         el("img", {
           ...attrs,
           src: node.content.src,
-          style:
-            geometry(node.content.bounds, x, y) +
-            (node.opacity !== 1 ? `opacity:${node.opacity};` : ""),
+          style: geometry(node.content.bounds, x, y) + compositing(node),
         }),
       ];
     if (node.kind === "group") {
@@ -114,7 +115,9 @@ export function emitScene(plan: Plan, assets: Assets): Element[] {
         el(
           "svg",
           { ...attrs, style, width: w, height: h, viewBox: `0 0 ${w} ${h}` },
-          shapeElements(node.content, node.id, w, h),
+          node.content.effects
+            ? styledShape(node.content, node.id, w, h)
+            : shapeElements(node.content, node.id, w, h),
         ),
       ];
     }
@@ -174,7 +177,7 @@ function scopeElement(src: Element, prefix: string): Element {
   const attrs = { ...src.attributes };
   for (const [key, value] of Object.entries(attrs)) {
     if (typeof value !== "string") continue;
-    if (key === "id") attrs[key] = prefix + value;
+    if (key === "id" || key === "data-pagx-stops") attrs[key] = prefix + value;
     else if (key === "data-pagx-path-ops")
       attrs[key] = value.replace(/:(\S+)/g, ":" + prefix + "$1");
     else if (key === "href" && value.startsWith("#")) attrs[key] = "#" + prefix + value.slice(1);

@@ -26,6 +26,8 @@
 #include "pagx/DocumentAccess.h"
 #include "pagx/PAGXDocument.h"
 #include "pagx/SystemFonts.h"
+#include "pagx/nodes/ConicGradient.h"
+#include "pagx/nodes/DiamondGradient.h"
 #include "pagx/nodes/AnimationObject.h"
 #include "pagx/nodes/Channel.h"
 #include "pagx/nodes/Image.h"
@@ -382,6 +384,10 @@ Layer* SVGParserContext::convertToLayer(const std::shared_ptr<DOMNode>& element,
   std::string mixBlendMode = getAttribute(element, "mix-blend-mode");
   if (!mixBlendMode.empty()) {
     layer->blendMode = SVGBlendModeFromString(mixBlendMode);
+  }
+
+  if (getAttribute(element, "isolation") == "isolate") {
+    layer->passThroughBackground = false;
   }
 
   // Handle filter attribute.
@@ -1892,11 +1898,52 @@ Layer* SVGParserContext::convertPatternPaint(const std::shared_ptr<DOMNode>& ele
   maskStyle.fill = stroke ? "none" : "white";
   maskStyle.stroke = stroke ? "white" : "none";
   convertChildren(element, mask->contents, maskStyle);
+  auto applyShader = [&](ColorSource* shader) {
+    mask->id.clear();
+    mask->visible = true;
+    mask->includeInLayout = true;
+    for (auto item : mask->contents) {
+      if (item->nodeType() == NodeType::Fill) static_cast<Fill*>(item)->color = shader;
+      else if (item->nodeType() == NodeType::Stroke)
+        static_cast<Stroke*>(item)->color = shader;
+    }
+    return mask;
+  };
+  auto kind = attribute("data-pagx-gradient");
+  if ((kind == "conic" || kind == "diamond") && !objectUnits && !objectContent && viewBox.empty() &&
+      x == 0 && y == 0) {
+    auto stops = _defs.find(attribute("data-pagx-stops"));
+    auto center = parseViewBox(attribute("data-pagx-center"));
+    auto axis = parseViewBox(attribute("data-pagx-axis"));
+    if (stops != _defs.end() && stops->second->name == "linearGradient" && center.size() == 2 &&
+        axis.size() == 2 && std::isfinite(center[0]) && std::isfinite(center[1])) {
+      auto radius = std::hypot(axis[0], axis[1]);
+      if (std::isfinite(radius) && radius > 0) {
+        Gradient* gradient = nullptr;
+        if (kind == "conic") {
+          auto sweep = _document->makeNode<ConicGradient>();
+          gradient = sweep;
+          sweep->center = {0, 0};
+        } else {
+          auto diamond = _document->makeNode<DiamondGradient>();
+          gradient = diamond;
+          diamond->center = {0, 0};
+          diamond->radius = radius;
+        }
+        gradient->fitsToGeometry = false;
+        gradient->matrix =
+            tileMatrix * Matrix{axis[0] / radius, axis[1] / radius, -axis[1] / radius,
+                                axis[0] / radius, center[0],        center[1]};
+        parseGradientStops(stops->second, gradient->colorStops);
+        if (!gradient->colorStops.empty()) return applyShader(gradient);
+      }
+    }
+  }
   // A single image covering the repeat cell needs one shader, independent of canvas size.
   auto image = content->getFirstChild();
   if (attribute("data-pagx-image-tile") == "repeat" && !objectUnits && !objectContent &&
-      viewBox.empty() && image && image->name == "image" && !image->getNextSibling() &&
-      x == 0 && y == 0 && parseLength(getAttribute(image, "width"), viewportWidth) == width &&
+      viewBox.empty() && image && image->name == "image" && !image->getNextSibling() && x == 0 &&
+      y == 0 && parseLength(getAttribute(image, "width"), viewportWidth) == width &&
       parseLength(getAttribute(image, "height"), viewportHeight) == height &&
       std::all_of(image->attributes.begin(), image->attributes.end(), [](const auto& attr) {
         return attr.name == "href" || attr.name == "xlink:href" || attr.name == "width" ||
@@ -1910,17 +1957,7 @@ Layer* SVGParserContext::convertPatternPaint(const std::shared_ptr<DOMNode>& ele
       shader->scaleMode = ScaleMode::None;
       shader->matrix = tileMatrix;
       shader->tileModeX = shader->tileModeY = TileMode::Repeat;
-      mask->id.clear();
-      mask->visible = true;
-      mask->includeInLayout = true;
-      for (auto item : mask->contents) {
-        if (item->nodeType() == NodeType::Fill) {
-          static_cast<Fill*>(item)->color = shader;
-        } else if (item->nodeType() == NodeType::Stroke) {
-          static_cast<Stroke*>(item)->color = shader;
-        }
-      }
-      return mask;
+      return applyShader(shader);
     }
   }
   auto coverage = geometryPath(element);

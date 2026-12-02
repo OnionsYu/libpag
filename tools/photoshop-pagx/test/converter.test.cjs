@@ -195,3 +195,26 @@ test("compound operands preserve their order and the browser receives the resolv
   assert.match(html,/data-pagx-path-ops="union:ps-7-operand-0 intersect:ps-7-operand-1 difference:ps-7-operand-2 xor:ps-7-operand-3"/);
   assert.ok(html.includes('d="M3 2L5 2L4 9Z"'));
 });
+
+test("masked images apply blend and opacity once at their outer compositing boundary", () => {
+  const image = {kind: "image", src: "assets/near.png", bounds};
+  const mask = {density: 1, feather: 0, geometry: {d: "M0 0H10V10Z", rule: "nonzero"}};
+  const input = doc([layer(21, image, {masks:[mask], opacity:0.4, blend:"multiply"})]);
+  const xml = emitSubset(input, planDocument(input), new Map());
+  assert.match(xml, /<div id="ps-21"[^>]+mix-blend-mode:multiply;opacity:0.4;/);
+  assert.equal(xml.match(/mix-blend-mode:/g).length, 1);
+  assert.doesNotMatch(xml.match(/<img[^>]+>/)[0], /mix-blend-mode:|opacity:/);
+});
+
+test("gradient paint kinds preserve the same color order and reverse flag", () => {
+  const {readPaint} = require("../dist/core/ps-layers/shape");
+  const a = {offset:0,color:"#3c174e",alpha:1}, b = {offset:1,color:"#95ac42",alpha:0.5};
+  for (const [name,kind] of [["angle","conic"],["diamond","diamond"]]) {
+    for (const reverse of [false,true]) {
+      const paint = readPaint({_obj:"gradientLayer",type:{_value:name},reverse},bounds,bounds,bounds,
+        {gradient:() => [a,b]});
+      assert.equal(paint.kind,kind);
+      assert.deepEqual(paint.stops.map(s => s.color), reverse ? [b.color,a.color] : [a.color,b.color]);
+    }
+  }
+});

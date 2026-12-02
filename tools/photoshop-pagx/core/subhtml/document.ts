@@ -1,6 +1,9 @@
 // A deliberately small authoring surface of spec/html_subset.zh_CN.md.
 export type Tag =
   | "filter"
+  | "feOffset"
+  | "feComposite"
+  | "feColorMatrix"
   | "feGaussianBlur"
   | "defs"
   | "g"

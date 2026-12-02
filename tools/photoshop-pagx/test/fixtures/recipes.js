@@ -170,6 +170,21 @@ async function effects(layer) {
 }
 
 const recipes = {
+  async "gradient-models"(doc) {
+    for(const [i,kind] of ["angle","diamond","reflected"].entries()) {
+      await shape(doc,kind,rect(7+i*83,24,82+i*83,146),gradient(kind));
+    }
+  },
+  async "soft-shape"(doc) {
+    const layer = await shape(doc, "Soft vector shape", rect(36, 29, 218, 131, "ellipse"), solid(85, 165, 103));
+    layer.vectorMaskDensity = 74;
+    layer.vectorMaskFeather = 4;
+  },
+  async "vector-profile"(doc) {
+    await shape(doc,"Profile shape",rect(8,25,121,118,"ellipse"),solid(210,94,41));
+    await textLayer(doc,"Profile text","Color",134,86,23);
+    await doc.convertProfile("Adobe RGB (1998)",C.Intent.RELATIVECOLORIMETRIC,true,false);
+  },
   async empty(doc) {
     doc.layers[0].name = "Empty placeholder";
   },

@@ -92,7 +92,7 @@ export interface PaintResources {
   gradient?: (paint: Descriptor) => ColorStop[] | undefined;
   pattern?: (id: string) => Omit<TilePaint, "matrix"> | undefined;
 }
-function paint(
+export function readPaint(
   value: Descriptor | undefined,
   box: Bounds,
   aligned: Bounds,
@@ -118,7 +118,11 @@ function paint(
     return { ...tile, matrix: [scale * cos, scale * sin, -scale * sin, scale * cos, tx, ty] };
   }
   const type = value.type?._value;
-  if (value._obj !== "gradientLayer" || !["linear", "radial", "reflected"].includes(type)) return;
+  if (
+    value._obj !== "gradientLayer" ||
+    !["linear", "radial", "reflected", "angle", "diamond"].includes(type)
+  )
+    return;
   const stops = resources.gradient?.(value);
   if (!stops?.length) return;
   const cx = b.left + w * (0.5 + number(value.offset?.horizontal ?? 0) / 100);
@@ -132,6 +136,18 @@ function paint(
       ...colors.map((s) => ({ ...s, offset: (1 - s.offset) / 2 })).reverse(),
       ...colors.map((s) => ({ ...s, offset: (1 + s.offset) / 2 })),
     ];
+  if (type === "angle" || type === "diamond") {
+    // Angle and diamond fills use Photoshop's integer-centred raster coordinate system.
+    // The half-pixel adjustment places the editable shader on the same sample grid as SVG.
+    return {
+      kind: type === "angle" ? "conic" : "diamond",
+      x: Math.floor(cx) + 0.5,
+      y: Math.floor(cy) + 0.5,
+      dx,
+      dy,
+      stops: colors,
+    };
+  }
   return type === "radial"
     ? { kind: "radial", x: cx, y: cy, dx, dy, stops: colors }
     : { kind: "linear", x: cx - dx, y: cy - dy, dx: 2 * dx, dy: 2 * dy, stops: colors };
@@ -148,11 +164,6 @@ export function readShape(
 ): Content {
   const fallback = (reason: string): Content => ({ kind: "appearance", reason });
   const hasMask = desc.hasVectorMask && desc.vectorMaskEnabled !== false;
-  if (
-    hasMask &&
-    (number(desc.vectorMaskDensity ?? 255) !== 255 || number(desc.vectorMaskFeather ?? 0) !== 0)
-  )
-    return fallback("形状蒙版的浓度或羽化");
   const geometry: Geometry | undefined = hasMask
     ? readGeometry(path, box, ppi, extent, combine, flags)
     : {
@@ -200,11 +211,11 @@ export function readShape(
   const fill =
     desc.fillEnabled === false || stroke?.fillEnabled === false
       ? "none"
-      : paint(desc.adjustment?.[0], box, aligned, extent, resources);
+      : readPaint(desc.adjustment?.[0], box, aligned, extent, resources);
   if (!fill) return fallback("填充的颜色来源或插值无法读取");
   let outline: PathContent["stroke"];
   if (stroke?.strokeEnabled) {
-    const color = paint(stroke.strokeStyleContent, box, aligned, extent, resources);
+    const color = readPaint(stroke.strokeStyleContent, box, aligned, extent, resources);
     const width = length(stroke.strokeStyleLineWidth, ppi);
     const align = (
       {
@@ -251,6 +262,27 @@ export function readShape(
       miter: number(stroke.strokeStyleMiterLimit ?? 4),
       alpha: number(stroke.strokeStyleOpacity ?? 100) / 100,
       offset: length(stroke.strokeStyleLineDashOffset ?? 0, resolution),
+    };
+  }
+  if (
+    hasMask &&
+    (number(desc.vectorMaskDensity ?? 255) !== 255 || number(desc.vectorMaskFeather ?? 0) !== 0)
+  ) {
+    if (outline) return fallback("带描边的形状同时使用了蒙版羽化或浓度");
+    // The fill layer spans the canvas, including outside the original contour when density < 1.
+    const bounds = local(extent, box);
+    return {
+      kind: "path",
+      d: rectangle(bounds),
+      rule: "nonzero",
+      primitive: { type: "rect", bounds },
+      fill,
+      shapeMask: {
+        geometry,
+        origin: { x: box.left, y: box.top },
+        density: number(desc.vectorMaskDensity ?? 255) / 255,
+        feather: number(desc.vectorMaskFeather ?? 0),
+      },
     };
   }
   return { kind: "path", ...geometry, fill, stroke: outline };

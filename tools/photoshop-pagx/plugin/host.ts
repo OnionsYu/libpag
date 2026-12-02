@@ -15,6 +15,7 @@ import { convertedComposite } from "./color";
 import { readClipBase } from "./clipping";
 import { hasBlendRanges } from "../core/ps-layers/blend";
 import { independentMasks } from "./masks";
+import { activeEffects, overlayDescriptor, shapeEffects } from "../core/ps-layers/effects";
 import { positionedText } from "../core/ps-layers/typesetting";
 import { printOutline } from "./outline";
 import { sampleGradient } from "./gradient";
@@ -264,6 +265,28 @@ export async function readDocument(
             },
             sourceLayer?.vectorMask,
           );
+          if (content.kind === "path" && !content.shapeMask && d.layerFXVisible && d.layerEffects) {
+            for (const effect of activeEffects(d.layerEffects).filter(
+              (e) => e._obj === "gradientFill",
+            )) {
+              const p = overlayDescriptor(effect),
+                key = JSON.stringify([p.gradient, p.gradientsInterpolationMethod]);
+              if (!gradients.has(key)) gradients.set(key, await sampleGradient(p, ctx));
+            }
+            const styled = shapeEffects(
+              content,
+              d.layerEffects,
+              bounds,
+              rect(d.keyOriginType?.[0]?.keyOriginShapeBBox || d.pathBounds?.pathBounds),
+              canvas(doc),
+              {
+                gradient: (p) =>
+                  gradients.get(JSON.stringify([p.gradient, p.gradientsInterpolationMethod])),
+              },
+              layer.fillOpacity / 100,
+            );
+            if (styled) content = styled;
+          }
           if (
             content.kind === "path" &&
             content.stroke?.dashes.length &&
@@ -321,6 +344,13 @@ export async function readDocument(
           check(job, ctx);
         }
       }
+      if (
+        content.kind === "path" &&
+        content.shapeMask &&
+        (!d.hasUserMask || d.userMaskEnabled === false || masks)
+      ) {
+        masks = [content.shapeMask, ...(masks || [])];
+      }
       const blend = d.mode?._value ?? String(layer.blendMode);
       let ranges = false;
       try {
@@ -337,12 +367,16 @@ export async function readDocument(
         contentBounds: rect(layer.boundsNoEffects),
         masks,
         opacity: layer.opacity / 100,
-        fillOpacity: layer.fillOpacity / 100,
+        fillOpacity: content.kind === "path" && content.effects ? 1 : layer.fillOpacity / 100,
         blend,
         clipped: !!d.group,
         userMask: !!d.hasUserMask && d.userMaskEnabled !== false,
         vectorMask: !!d.hasVectorMask && d.vectorMaskEnabled !== false,
-        effects: (!!d.layerFXVisible && !!d.layerEffects) || !!d.hasFilterMask,
+        effects:
+          (!!d.layerFXVisible &&
+            !!d.layerEffects &&
+            !(content.kind === "path" && content.effects)) ||
+          !!d.hasFilterMask,
         backdropDependent: advancedBlend(d) || ranges,
         content,
       });

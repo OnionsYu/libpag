@@ -3,7 +3,15 @@ import type { Addon } from "./host";
 import type { PsLayer } from "../core/ps-layers/model";
 declare function require(name: string): any;
 export function readClipBase(base: PsLayer, source: Layer, addon: Addon): PsLayer["clipBase"] {
-  if (base.effects || base.userMask || base.fillOpacity !== 1 || base.backdropDependent) return;
+  if (
+    base.effects ||
+    base.masks?.length ||
+    (base.content.kind === "path" && base.content.effects) ||
+    base.userMask ||
+    base.fillOpacity !== 1 ||
+    base.backdropDependent
+  )
+    return;
   const b = base.bounds;
   if (base.content.kind === "path" && !base.content.stroke) {
     const shape = base.content;

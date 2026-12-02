@@ -25,7 +25,7 @@ def check_source(path, name, case):
         raise ValueError("PSD canvas or resolution differs")
     if name == "channels-comps" and (case["layerComps"] != 2 or case["channels"] != 4):
         raise ValueError("missing alpha channel or layer comp")
-    if name == "adobe-rgb" and case["profile"] != "Adobe RGB (1998)":
+    if name in ("adobe-rgb", "vector-profile") and case["profile"] != "Adobe RGB (1998)":
         raise ValueError("expected Adobe RGB (1998)")
     if name == "untagged" and case["profile"] not in ("", "None"):
         raise ValueError("expected untagged RGB")
@@ -124,6 +124,19 @@ def check_structure(scene, name):
             raise ValueError("mask and feather must remain independent")
         if name == "masks" and not tags["Ellipse"] or name == "vector-mask" and not tags["Path"]:
             raise ValueError("source vector geometry missing")
+    if name == "soft-shape" and (tags["Image"] or not tags["Ellipse"] or not tags["BlurFilter"]
+                                 or not any(layer.get("mask") for layer in scene.iter("Layer"))):
+        raise ValueError("expected a feathered vector silhouette and independent fill")
+    if name == "gradient-models" and (tags["Image"] or any(tags[k] != 1 for k in
+                                    ("ConicGradient", "DiamondGradient", "LinearGradient"))):
+        raise ValueError("expected editable angle, diamond and reflected gradients")
+    if name == "vector-profile" and (tags["Image"] or not tags["Ellipse"] or texts != ["Color"]):
+        raise ValueError("color-managed vector geometry or editable text missing")
+    if name == "effects" and (tags["Image"] or tags["DropShadowFilter"] != 3 or tags["InnerShadowFilter"] != 3
+                              or len([n for n in scene.iter("Stroke") if n.get("align") == "outside"]) != 3):
+        raise ValueError("each of the three distinct Fill/Opacity controls requires two shadows and an outer stroke")
+    if name == "style-gallery" and (tags["Image"] != 4 or not tags["Ellipse"] or not tags["LinearGradient"]):
+        raise ValueError("solid and gradient overlays must retain the underlying shape")
     if name == "international-type":
         original = ["中文 PAGX 07", "Cafe\u0301  &  <01>"]
         if texts != original:
@@ -139,7 +152,8 @@ def check_structure(scene, name):
             raise ValueError("group hierarchy lost")
     if name in ("clipping", "group-backdrop", "blend-if") and (not tags["Image"] or not any("marker" in n.lower() for n in names)):
         raise ValueError("expected composited content and independent vector marker")
-    if name == "artboards" and sum(l.get("clipToBounds") == "true" for l in scene.iter("Layer")) != 2:
+    if name == "artboards" and {l.get("name") for l in scene.iter("Layer") if
+                               l.get("clipToBounds") == "true" and l.get("name")} != {"Board A", "Board B"}:
         raise ValueError("expected two clipped artboards")
     if name == "mixed-scene" and (not tags["Ellipse"] or not tags["Image"] or "Plate 07" not in texts):
         raise ValueError("mixed scene lost its text, vector or raster content")
@@ -221,7 +235,18 @@ def verify(args, folder):
             check_structure(scene, name)
             if name in ("type-72", "type-300", "typography", "international-type", "warp-type"):
                 good = mae <= 4 and similar_ink(reference, rendered)
-            elif name in ("masks", "vector-mask"):
+            elif name == "vector-profile":
+                area = (128, 0, reference.width, reference.height)
+                good = mae <= 1 and similar_ink(reference.crop(area), rendered.crop(area))
+            elif name == "effects":
+                # Photoshop spreads a frame on its pixel matte. Native strokes retain a smooth
+                # analytic edge. Check both the edge budget and the three interior alpha values.
+                centers = [rendered.getpixel((44 + 81 * i, 81))[3] for i in range(3)]
+                good = centers == [102, 102, 0] and mae <= 1 and peak <= 64 and changed <= 4.5
+            elif name == "gradient-models":
+                # The discontinuity at the conic seam can cross one output sample.
+                good = mae <= 0.75 and changed <= 0.1
+            elif name in ("masks", "vector-mask", "soft-shape"):
                 good = mae <= 1 and peak <= 16 and changed == 0
             elif name == "blend-modes":
                 good = peak <= 3 and mae <= 0.5
@@ -229,7 +254,7 @@ def verify(args, folder):
                 good = mae <= 0.5 and changed <= 1
             elif name == "mixed-scene":
                 good = mae <= 2 and changed <= 3
-            elif name in ("paths", "fills", "compound-paths", "pattern-fill", "clipping", "group-backdrop", "blend-if"):
+            elif name in ("paths", "fills", "compound-paths", "pattern-fill", "style-gallery", "clipping", "group-backdrop", "blend-if"):
                 good = mae <= 0.5 and changed <= 2
             else:
                 good = peak <= 1
@@ -243,8 +268,7 @@ def verify(args, folder):
                 if scene.find(".//GlyphRun") is not None:
                     subprocess.run([args.pagx, "embed", imported], check=True, capture_output=True)
                 imported_scene = ET.parse(imported).getroot()
-                if name in ("paths", "compound-paths", "fills", "pattern-fill"):
-                    check_structure(imported_scene, name)
+                check_structure(imported_scene, name)
                 for scale in (1, 4):
                     first = output if scale == 1 else folder / (name + "-4x.png")
                     second = folder / (name + f"-roundtrip-{scale}x.png")
