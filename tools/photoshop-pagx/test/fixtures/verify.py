@@ -1,0 +1,230 @@
+"""Verify a Photoshop corpus run against frozen references and the exporter's structure contract."""
+import argparse
+import base64
+import collections
+import json
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+
+from PIL import Image, ImageChops, ImageFilter, ImageStat
+
+
+def check_source(path, name, case):
+    with path.open("rb") as file:
+        header = struct.unpack(">4sH6xHIIHH", file.read(26))
+    magic, version, _, height, width, depth, mode = header
+    modes = {"bitmap": 0, "gray": 1, "indexed": 2, "cmyk": 4, "lab": 9}
+    depths = {"bitmap": 1, "rgb16": 16, "rgb16-opaque": 16, "rgb32": 32}
+    if (magic, version, depth, mode) != (b"8BPS", 1, depths.get(name, 8), modes.get(name, 3)):
+        raise ValueError(f"unexpected PSD header {header}")
+    if (width, height) != tuple(case["canvas"]) or case["ppi"] != (300 if name == "type-300" else 72):
+        raise ValueError("PSD canvas or resolution differs")
+    if name == "channels-comps" and (case["layerComps"] != 2 or case["channels"] != 4):
+        raise ValueError("missing alpha channel or layer comp")
+    if name == "adobe-rgb" and case["profile"] != "Adobe RGB (1998)":
+        raise ValueError("expected Adobe RGB (1998)")
+    if name == "untagged" and case["profile"] not in ("", "None"):
+        raise ValueError("expected untagged RGB")
+    if name == "linked-object":
+        links = case["links"]
+        if len(links) != 2 or any(link["file"] != "tile.png" or link["missing"] or not link["linked"] or not link["besidePSD"]
+                                  for link in links) or not (path.parent / "links" / "tile.png").is_file():
+            raise ValueError("two resolved linked instances and their sidecar are required")
+
+
+def check_reference(image, name):
+    if name == "compound-paths":
+        alpha = image.getchannel("A")
+        if [alpha.getpixel(p) for p in ((74, 70), (190, 70), (29, 62), (215, 120))] != [0, 0, 255, 255]:
+            raise ValueError("the Photoshop reference must show the subtracted and XOR holes")
+    if name == "clipping" and image.getpixel((180, 77))[3] != 0:
+        raise ValueError("hidden clipping base should mask its entire chain")
+    if name == "adjustment-gallery":
+        control = image.crop((5, 6, 62, 53)).tobytes()
+        for i in range(1, 12):
+            x, y = 5 + (i % 4) * 63, 6 + (i // 4) * 55
+            if image.crop((x, y, x + 57, y + 47)).tobytes() == control:
+                raise ValueError(f"adjustment {i} produced an unchanged control swatch")
+
+
+def similar_ink(original, rendered):
+    # Compare shapes of the glyphs in both directions. A one-pixel AA shift can affect
+    # nearly every sample on a thin stem, yet must not excuse a missing line of type.
+    a, b = original.getchannel("A"), rendered.getchannel("A")
+    left, right = a.getbbox(), b.getbbox()
+    if not left or not right or any(abs(x - y) > 2 for x, y in zip(left, right)):
+        return False
+    a_mass, b_mass = ImageStat.Stat(a).sum[0], ImageStat.Stat(b).sum[0]
+    if min(a_mass, b_mass) < 0.8 * max(a_mass, b_mass):
+        return False
+    masks = [i.point(lambda v: 255 if v >= 96 else 0) for i in (a, b)]
+    for own, other in (masks, masks[::-1]):
+        unmatched = ImageChops.subtract(own, other.filter(ImageFilter.MaxFilter(5)))
+        if ImageStat.Stat(unmatched).sum[0] > 0.01 * ImageStat.Stat(own).sum[0]:
+            return False
+    return True
+
+
+def premultiplied(path):
+    with Image.open(path) as image:
+        pixels = image.convert("RGBA").convert("RGBa")
+        return Image.frombytes("RGBA", pixels.size, pixels.tobytes())
+
+
+def compare(original, rendered):
+    if original.size != rendered.size:
+        raise ValueError(f"canvas {rendered.size}, expected {original.size}")
+    diff = ImageChops.difference(original, rendered)
+    maximum = diff.getchannel(0)
+    for band in diff.split()[1:]:
+        maximum = ImageChops.lighter(maximum, band)
+    hist = maximum.histogram()
+    ink = ImageChops.lighter(original.getchannel("A"), rendered.getchannel("A"))
+    area = max(1, sum(ink.histogram()[1:]))
+    return (max(ImageStat.Stat(diff).mean), maximum.getextrema()[1],
+            100 * sum(hist[17:]) / area)
+
+
+def check_structure(scene, name):
+    if scene.tag != "pagx":
+        raise ValueError("missing PAGX root")
+    for image in scene.iter("Image"):
+        prefix, data = image.attrib["source"].split(",", 1)
+        if prefix != "data:image/png;base64" or not base64.b64decode(data, validate=True).startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError("expected an embedded PNG")
+    if any("import" in layer.attrib for layer in scene.iter("Layer")):
+        raise ValueError("unexpected external layer")
+    ids = [e.attrib["id"] for e in scene.iter() if "id" in e.attrib]
+    if len(ids) != len(set(ids)):
+        raise ValueError("duplicate PAGX id")
+    for tag, attr in (("ImagePattern", "image"), ("Path", "data"), ("GlyphRun", "font")):
+        for item in scene.iter(tag):
+            value = item.get(attr, "")
+            if value.startswith("@") and value[1:] not in ids:
+                raise ValueError(f"unresolved {tag} reference {value}")
+    tags = collections.Counter(element.tag for element in scene.iter())
+    names = [layer.get("name", "") for layer in scene.iter("Layer")]
+    texts = [node.get("text", "") for node in scene.iter("Text")]
+    if name in ("type-72", "type-300"):
+        if (texts != ["PAGX & <Type>"] or not tags["Glyph"] or not tags["GlyphRun"]
+                or float(next(scene.iter("Text")).get("fontSize", 0)) != 24):
+            raise ValueError("missing editable title or embedded glyphs")
+    if name == "typography" and ("Blue" not in texts or "Next line" not in texts or not tags["GlyphRun"]):
+        raise ValueError("paragraph style ranges or line breaks lost")
+    if name == "international-type":
+        original = ["中文 PAGX 07", "Cafe\u0301  &  <01>"]
+        if texts != original:
+            raise ValueError(f"original text {original!r}, exported {texts!r}")
+    if name == "paths" and (tags["Path"] < 3 or not tags["Stroke"] or tags["Image"]):
+        raise ValueError("expected three vector paths and a vector stroke")
+    if name == "empty" and (tags["Image"] or tags["Path"] or tags["Text"]):
+        raise ValueError("empty scene acquired visible content")
+    if name == "layers":
+        if names.count("同名 & <A> 🖌") != 2 or any("Hidden" in n or "Empty" in n for n in names):
+            raise ValueError("duplicate names lost, or hidden/empty layer emitted")
+        if scene.find(".//Layer[@name='Outer']/Layer[@name='Inner']/Layer[@name='Locked']") is None:
+            raise ValueError("group hierarchy lost")
+    if name in ("clipping", "group-backdrop", "blend-if") and (not tags["Image"] or not tags["Path"]):
+        raise ValueError("expected composited content and independent vector marker")
+    if name == "artboards" and sum(l.get("clipToBounds") == "true" for l in scene.iter("Layer")) != 2:
+        raise ValueError("expected two clipped artboards")
+    if name == "mixed-scene" and (not tags["Path"] or not tags["Image"] or "Plate 07" not in texts):
+        raise ValueError("mixed scene lost its text, vector or raster content")
+    if name in ("adjustment-stack", "adobe-rgb", "untagged", "gray", "cmyk", "lab", "indexed",
+                "bitmap", "rgb16", "rgb16-opaque", "rgb32") and (tags["Image"] != 1 or tags["Text"] or tags["Path"]):
+        raise ValueError("expected one composited image")
+    if name == "compound-paths" and not (tags["Image"] or tags["Path"]):
+        raise ValueError("missing contours")
+    if name == "blend-modes" and len([n for n in names if n.startswith("Mode ")]) != 27:
+        raise ValueError("expected 27 blend mode groups")
+    if name == "adjustment-gallery" and len([n for n in names if n.startswith("Adjust ")]) != 11:
+        raise ValueError("expected control and 11 adjustment groups")
+    if name == "warp-type" and ("On a curve" not in texts or not tags["Image"]):
+        raise ValueError("expected editable control and rendered warp")
+    if name == "deep-stack":
+        for y in range(8):
+            ancestry = "/".join(f"Layer[@name='Depth {d} pair {y // (2 ** d)}']" for d in (3, 2, 1))
+            row = scene.find(f".//{ancestry}/Layer[@name='Row {y}']")
+            if row is None or [l.get("name") for l in row.findall("Layer")] != [f"Tile {8 * y + x}" for x in range(8)]:
+                raise ValueError(f"row {y} lost its ancestry or paint order")
+
+
+def verify(args, folder):
+    report = json.loads((args.run / "report.json").read_text())
+    if not report.get("restored") or report["state"] not in ("complete", "failed"):
+        raise ValueError("incomplete run or original documents not restored")
+    failures = []
+    cases = report["cases"]
+    source_dir = args.run / "psd" if (args.run / "psd").exists() else Path(__file__).resolve().parent / "psd"
+    expected = set(args.cases or (p.stem for p in args.reference.glob("*.png")))
+    if not expected or not expected.issubset(cases) or (not args.cases and expected != set(cases)):
+        raise ValueError(f"fixture list differs: missing {expected - set(cases)}, extra {set(cases) - expected}")
+    if not args.cases and set(p.stem for p in source_dir.glob("*.psd")) != expected:
+        raise ValueError("PSD files and reference manifest differ")
+    for name in sorted(expected):
+        case = cases[name]
+        try:
+            if "canvas" not in case:
+                raise ValueError(case.get("error", "missing Photoshop document"))
+            if case.get("referenceError"):
+                raise ValueError("Photoshop reference: " + case["referenceError"])
+            check_source(source_dir / (name + ".psd"), name, case)
+            reference = premultiplied(args.reference / (name + ".png"))
+            check_reference(reference, name)
+            fresh = premultiplied(args.run / "reference" / (name + ".png"))
+            if reference.size != fresh.size or reference.tobytes() != fresh.tobytes():
+                raise ValueError("reopened Photoshop appearance differs from the frozen reference")
+            if case.get("error"):
+                raise ValueError(case["error"])
+            if case["export"]["warnings"]:
+                raise ValueError(str(case["export"]["warnings"]))
+            source = args.run / "exports" / (name + ".pagx")
+            scene = ET.parse(source).getroot()
+            if tuple(case["canvas"]) != reference.size or (int(scene.get("width")), int(scene.get("height"))) != reference.size:
+                raise ValueError("reference, PSD and PAGX canvas dimensions disagree")
+            output = folder / (name + ".png")
+            subprocess.run([args.pagx, "render", "-o", output, source], check=True, capture_output=True)
+            rendered = premultiplied(output)
+            mae, peak, changed = compare(reference, rendered)
+            metrics = f"MAE={mae:.3f}, peak={peak}, >16={changed:.2f}%"
+            check_structure(scene, name)
+            if name in ("type-72", "type-300", "typography", "international-type", "warp-type"):
+                good = mae <= 4 and similar_ink(reference, rendered)
+            elif name == "mixed-scene":
+                good = mae <= 2 and changed <= 3
+            elif name in ("paths", "clipping", "group-backdrop", "blend-if"):
+                good = mae <= 0.5 and changed <= 2
+            else:
+                good = peak <= 1
+            if not good:
+                raise ValueError(metrics)
+            print(f"PASS {name:20} {metrics}")
+        except (OSError, KeyError, ValueError, struct.error, ET.ParseError, subprocess.CalledProcessError) as exc:
+            detail = exc.stderr.decode(errors="replace").strip() if isinstance(exc, subprocess.CalledProcessError) else str(exc)
+            print(f"FAIL {name:20} {detail}")
+            failures.append(name)
+    print(f"{len(expected) - len(failures)}/{len(expected)} passed")
+    return bool(failures)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("run", type=Path, help="The run-* folder inside the test plugin's PluginData")
+    parser.add_argument("--reference", type=Path, default=Path(__file__).resolve().parent / "reference")
+    parser.add_argument("--pagx", default="pagx")
+    parser.add_argument("--render-dir", type=Path, help="Keep rendered PNGs for inspection")
+    parser.add_argument("--case", dest="cases", action="append", help="Verify only the named fixture")
+    args = parser.parse_args()
+    if args.render_dir:
+        args.render_dir.mkdir(exist_ok=True, parents=True)
+        return verify(args, args.render_dir)
+    with tempfile.TemporaryDirectory() as temp:
+        return verify(args, Path(temp))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

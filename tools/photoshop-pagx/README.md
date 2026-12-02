@@ -78,6 +78,8 @@ uxp plugin package --apps PS \
 
 ## 分层验证
 
+可直接打开的分层 PSD、Photoshop 参考 PNG、特性矩阵和逐例验收结果见 [PSD 导出回归样本](test/fixtures/README.md)。其中包含独立的点文字、复合路径、剪贴、混合、调整层、智能对象、颜色模式和跨特性的组合稿。
+
 ```sh
 npm test --prefix tools/photoshop-pagx
 python3 tools/photoshop-pagx/test/native_export.py \
