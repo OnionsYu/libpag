@@ -1,5 +1,3 @@
-const { test } = require("node:test");
-const assert = require("node:assert/strict");
 const { planDocument } = require("../dist/core/converter/plan");
 const { emitSubset } = require("../dist/core/converter/emit");
 const bounds = { left: -3, top: 4, right: 20, bottom: 24 };
@@ -31,15 +29,9 @@ test("a pass-through adjustment consumes the contributing lower stack once", () 
   const top = layer(4);
   const group = layer(2, { kind: "group", children: [adjust] }, { blend: "passThrough" });
   const plan = planDocument(doc([layer(1), group, top]));
-  assert.deepEqual(
-    plan.rasters.map((r) => r.sourceIds),
-    [[1, 2], [4]],
-  );
+  expect(plan.rasters.map((r) => r.sourceIds)).toStrictEqual([[1, 2], [4]]);
   const isolated = planDocument(doc([layer(1), { ...group, blend: "normal" }, top]));
-  assert.deepEqual(
-    isolated.rasters.map((r) => r.sourceIds),
-    [[1], [3], [4]],
-  );
+  expect(isolated.rasters.map((r) => r.sourceIds)).toStrictEqual([[1], [3], [4]]);
 });
 test("a hidden clipping base and its clipped layers disappear together", () => {
   const plan = planDocument(
@@ -49,19 +41,13 @@ test("a hidden clipping base and its clipped layers disappear together", () => {
       layer(3, undefined, { clipped: true }),
     ]),
   );
-  assert.deepEqual(
-    plan.rasters.map((r) => r.sourceIds),
-    [[1]],
-  );
+  expect(plan.rasters.map((r) => r.sourceIds)).toStrictEqual([[1]]);
 });
 test("a clipped adjustment uses its independent base", () => {
   const plan = planDocument(
     doc([layer(1), layer(2), layer(3, { kind: "adjustment" }, { clipped: true })]),
   );
-  assert.deepEqual(
-    plan.rasters.map((r) => r.sourceIds),
-    [[1], [2, 3]],
-  );
+  expect(plan.rasters.map((r) => r.sourceIds)).toStrictEqual([[1], [2, 3]]);
 });
 test("XHTML uses parent-local positions, escaped names, actual trimmed image bounds", () => {
   const input = doc([layer(1, { kind: "group", children: [layer(2)] })]);
@@ -73,10 +59,10 @@ test("XHTML uses parent-local positions, escaped names, actual trimmed image bou
       ["ps-2", { src: "assets/2.png", bounds: { left: 0, top: 6, right: 9, bottom: 20 } }],
     ]),
   );
-  assert.match(xml, /left:3px;top:2px;width:9px;height:14px/);
-  assert.match(xml, /name="A &amp; B"/);
-  assert.match(xml, /data-pagx-paint-order="fixed"/);
-  assert.throws(() => emitSubset(input, plan, new Map()), /Missing capture/);
+  expect(xml).toContain("left:3px;top:2px;width:9px;height:14px");
+  expect(xml).toContain('name="A &amp; B"');
+  expect(xml).toContain('data-pagx-paint-order="fixed"');
+  expect(() => emitSubset(input, plan, new Map())).toThrow(/Missing capture/);
 });
 
 test("Photoshop point text uses its baseline, UTF-16 range, document resolution and raw name", () => {
@@ -104,13 +90,13 @@ test("Photoshop point text uses its baseline, UTF-16 range, document resolution 
     bounds,
     { width: 100, height: 80, resolution: 144 },
   );
-  assert.equal(content.runs[0].size, 24);
+  expect(content.runs[0].size).toBe(24);
   const input = doc([layer(1, content)]);
   const xml = emitSubset(input, planDocument(input), new Map());
-  assert.match(xml, /font-size="24"/);
-  assert.match(xml, /fill="#008000"/);
-  assert.match(xml, /A &amp; B<\/text>/);
-  assert.deepEqual(content.baseline, { x: 15, y: 32 });
+  expect(xml).toContain('font-size="24"');
+  expect(xml).toContain('fill="#008000"');
+  expect(xml).toContain("A &amp; B</text>");
+  expect(content.baseline).toStrictEqual({ x: 15, y: 32 });
 });
 
 test("standalone HTML declares UTF-8 and keeps siblings outside empty HTML groups", () => {
@@ -119,17 +105,17 @@ test("standalone HTML declares UTF-8 and keeps siblings outside empty HTML group
   const src = "data:image/png;base64," +
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPQTT7ZAAAD9AHaA1bMHgAAAABJRU5ErkJggg==";
   const html = emitSubset(input, planDocument(input), new Map([["ps-2", { src, bounds }]]), true);
-  assert.ok(html.startsWith("<!DOCTYPE html>\n<html"));
-  assert.match(html, /<meta charset="utf-8"\/>/);
-  assert.match(html, /name="空组 &lt;&amp;&quot;&gt;"/);
-  assert.match(html, /<\/div><img id="ps-2"/);
-  assert.ok(html.includes('src="' + src + '"'));
+  expect(html).toMatch(/^<!DOCTYPE html>\n<html/);
+  expect(html).toContain('<meta charset="utf-8"/>');
+  expect(html).toContain('name="空组 &lt;&amp;&quot;&gt;"');
+  expect(html).toContain('</div><img id="ps-2"');
+  expect(html).toContain('src="' + src + '"');
 });
 test("an effect uses the expanded Photoshop bounds even on a text layer", () => {
   const input = doc([
     layer(1, { kind: "text", box: { left: 1, top: 2, right: 3, bottom: 4 } }, { effects: true }),
   ]);
-  assert.deepEqual(planDocument(input).rasters[0].bounds, bounds);
+  expect(planDocument(input).rasters[0].bounds).toStrictEqual(bounds);
 });
 
 test("opaque artboards composite isolated effects with their background only once", () => {
@@ -140,15 +126,9 @@ test("opaque artboards composite isolated effects with their background only onc
       children: [layer(2), layer(3, undefined, { effects: true })],
     });
   const opaque = planDocument(doc([group("#ffffff"), layer(4)]));
-  assert.deepEqual(
-    opaque.rasters.map((node) => node.sourceIds),
-    [[1], [4]],
-  );
+  expect(opaque.rasters.map((node) => node.sourceIds)).toStrictEqual([[1], [4]]);
   const clear = planDocument(doc([group("transparent"), layer(4)]));
-  assert.deepEqual(
-    clear.rasters.map((node) => node.sourceIds),
-    [[2], [3], [4]],
-  );
+  expect(clear.rasters.map((node) => node.sourceIds)).toStrictEqual([[2], [3], [4]]);
 });
 
 test("paragraph runs preserve UTF-16 boundaries, explicit line breaks and color changes", () => {
@@ -171,14 +151,11 @@ test("paragraph runs preserve UTF-16 boundaries, explicit line breaks and color 
     bounds,
     doc([]),
   );
-  assert.deepEqual(
-    content.runs.map((run) => run.text),
-    ["中文😀", "\rA"],
-  );
+  expect(content.runs.map((run) => run.text)).toStrictEqual(["中文😀", "\rA"]);
   const input = doc([layer(1, content)]);
   const html = emitSubset(input, planDocument(input), new Map());
-  assert.match(html, /中文😀<\/span><br\/><span/);
-  assert.match(html, /color:#000064/);
+  expect(html).toContain("中文😀</span><br/><span");
+  expect(html).toContain("color:#000064");
 });
 
 test("compound operands preserve their order and the browser receives the resolved silhouette", () => {
@@ -189,11 +166,15 @@ test("compound operands preserve their order and the browser receives the resolv
   let combined;
   const geom = readGeometry({pathContents:{pathComponents:[contour("add",2),contour("intersect",3),
     contour("subtract",5),contour("xor",6)]}},origin,72,origin,(data)=>{combined=data;return "M3 2L5 2L4 9Z";});
-  assert.deepEqual(combined.split("\n").map(line=>line.split(" ")[0]),["union","intersect","difference","xor"]);
+  expect(combined.split("\n").map((line) => line.split(" ")[0])).toStrictEqual([
+    "union", "intersect", "difference", "xor",
+  ]);
   const input = doc([layer(7,{kind:"path",fill:"#123456",...geom})]);
   const html = emitSubset(input,planDocument(input),new Map());
-  assert.match(html,/data-pagx-path-ops="union:ps-7-operand-0 intersect:ps-7-operand-1 difference:ps-7-operand-2 xor:ps-7-operand-3"/);
-  assert.ok(html.includes('d="M3 2L5 2L4 9Z"'));
+  expect(html).toContain(
+    'data-pagx-path-ops="union:ps-7-operand-0 intersect:ps-7-operand-1 difference:ps-7-operand-2 xor:ps-7-operand-3"',
+  );
+  expect(html).toContain('d="M3 2L5 2L4 9Z"');
 });
 
 test("masked images apply blend and opacity once at their outer compositing boundary", () => {
@@ -201,9 +182,9 @@ test("masked images apply blend and opacity once at their outer compositing boun
   const mask = {density: 1, feather: 0, geometry: {d: "M0 0H10V10Z", rule: "nonzero"}};
   const input = doc([layer(21, image, {masks:[mask], opacity:0.4, blend:"multiply"})]);
   const xml = emitSubset(input, planDocument(input), new Map());
-  assert.match(xml, /<div id="ps-21"[^>]+mix-blend-mode:multiply;opacity:0.4;/);
-  assert.equal(xml.match(/mix-blend-mode:/g).length, 1);
-  assert.doesNotMatch(xml.match(/<img[^>]+>/)[0], /mix-blend-mode:|opacity:/);
+  expect(xml).toMatch(/<div id="ps-21"[^>]+mix-blend-mode:multiply;opacity:0\.4;/);
+  expect(xml.match(/mix-blend-mode:/g)).toHaveLength(1);
+  expect(xml.match(/<img[^>]+>/)[0]).not.toMatch(/mix-blend-mode:|opacity:/);
 });
 
 test("gradient paint kinds preserve the same color order and reverse flag", () => {
@@ -213,8 +194,10 @@ test("gradient paint kinds preserve the same color order and reverse flag", () =
     for (const reverse of [false,true]) {
       const paint = readPaint({_obj:"gradientLayer",type:{_value:name},reverse},bounds,bounds,bounds,
         {gradient:() => [a,b]});
-      assert.equal(paint.kind,kind);
-      assert.deepEqual(paint.stops.map(s => s.color), reverse ? [b.color,a.color] : [a.color,b.color]);
+      expect(paint.kind).toBe(kind);
+      expect(paint.stops.map((stop) => stop.color)).toStrictEqual(
+        reverse ? [b.color, a.color] : [a.color, b.color],
+      );
     }
   }
 });
@@ -225,13 +208,13 @@ test("a native invert consumes just the lower siblings in its compositing scope"
   const group = layer(3, {kind: "group", children: [layer(1, shape), invert]});
   const input = doc([layer(4, shape), group, layer(5, shape)]);
   const plan = planDocument(input);
-  assert.equal(plan.rasters.length, 0);
+  expect(plan.rasters).toHaveLength(0);
   const filtered = plan.nodes[1].children[0];
-  assert.equal(filtered.invert, 0.5);
-  assert.deepEqual(filtered.children.map(node => node.id), ["ps-1"]);
-  assert.match(emitSubset(input, plan, new Map()), /filter:invert\(0\.5\)/);
+  expect(filtered.invert).toBe(0.5);
+  expect(filtered.children.map((node) => node.id)).toStrictEqual(["ps-1"]);
+  expect(emitSubset(input, plan, new Map())).toContain("filter:invert(0.5)");
   group.blend = "passThrough";
-  assert.deepEqual(planDocument(input).rasters.map(r => r.sourceIds), [[4, 3]]);
+  expect(planDocument(input).rasters.map((r) => r.sourceIds)).toStrictEqual([[4, 3]]);
 });
 
 test("live rounded rectangles retain equal radii only when the path matches the primitive", () => {
@@ -246,11 +229,11 @@ test("live rounded rectangles retain equal radii only when the path matches the 
   const path = {pathContents: {pathComponents: [{shapeOperation: {_value: "add"},
     subpathListKey: [{closedSubpath: true, points}]}]}};
   const read = () => readShape(desc, path, box, 72, box, () => "", {});
-  assert.equal(read().primitive.radius, 2);
+  expect(read().primitive.radius).toBe(2);
   origin.keyOriginRRectRadii.bottomLeft = 3;
-  assert.equal(read().primitive, undefined);
-  assert.equal(read().kind, "path");
+  expect(read().primitive).toBeUndefined();
+  expect(read().kind).toBe("path");
   origin.keyOriginRRectRadii.bottomLeft = 2;
   origin.keyOriginShapeBBox = {...box, right: 12};
-  assert.equal(read().primitive, undefined);
+  expect(read().primitive).toBeUndefined();
 });

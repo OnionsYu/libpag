@@ -4,11 +4,15 @@
   "private": true,
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test test/*.test.cjs",
+    "test": "npm run build && jest",
     "build:vendor": "esbuild vendor/psd.cjs --bundle --platform=browser --format=cjs --target=es2020 --minify --outfile=dist/vendor/ag-psd.js"
+  },
+  "jest": {
+    "testMatch": ["<rootDir>/test/*.test.cjs"]
   },
   "devDependencies": {
     "esbuild": "0.25.12",
+    "jest": "30.5.2",
     "typescript": "5.9.3"
   },
   "dependencies": {

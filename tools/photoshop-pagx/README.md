@@ -103,7 +103,7 @@ python3 tools/photoshop-pagx/test/native_export.py \
   tools/photoshop-pagx/build/tools/photoshop-pagx/native/photoshop-pagx-check
 ```
 
-第一条验证图层模型、剪贴依赖、画板、坐标和序列化。第二条使用与插件相同的原生实现，检查文本、路径、嵌入素材、同名图层及写入失败后保留旧文件的行为。若构建时指定了 `--build-dir`，将第二条命令的可执行文件路径改为对应目录。
+第一条先编译 TypeScript，再用 Jest 验证图层模型、剪贴依赖、画板、坐标和序列化。第二条使用与插件相同的原生实现，检查文本、路径、嵌入素材、同名图层及写入失败后保留旧文件的行为。若构建时指定了 `--build-dir`，将第二条命令的可执行文件路径改为对应目录。
 
 宿主回归使用独立开发插件 ID。将 Photoshop 安装目录中的 Adobe `all-layer-types.psd` 提供给准备脚本，并选择空测试目录。测试载入后会自动运行，创建的副本和文档由测试负责清理。
 
