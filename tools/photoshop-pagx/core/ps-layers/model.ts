@@ -73,14 +73,26 @@ export interface PathContent extends Geometry {
   };
 }
 export type LayerMask = { density: number; feather: number } & (
-  { geometry: Geometry } | { src: string; bounds: Bounds; background: number }
+  | { geometry: Geometry; origin?: { x: number; y: number } }
+  | { src: string; bounds: Bounds; background: number }
 );
 export interface ImageContent {
   kind: "image";
   src: string;
   bounds: Bounds;
 }
+export interface InstanceContent {
+  kind: "instance";
+  matrix: number[];
+  source: {
+    id: string;
+    width: number;
+    height: number;
+    elements: import("../subhtml/document").Element[];
+  };
+}
 export type Content =
+  | InstanceContent
   | ImageContent
   | TextContent
   | PathContent
@@ -102,6 +114,7 @@ export interface PsLayer {
   userMask: boolean;
   vectorMask: boolean;
   masks?: LayerMask[];
+  clipBase?: { opaque: Content; mask: LayerMask };
   effects: boolean;
   backdropDependent: boolean;
   content: Content;

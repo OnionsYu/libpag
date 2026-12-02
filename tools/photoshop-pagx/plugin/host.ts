@@ -10,6 +10,10 @@ import {
 import { Descriptor, readText, rect, rgb } from "../core/ps-layers/descriptors";
 import { ColorStop, readShape } from "../core/ps-layers/shape";
 import { readMetadata } from "./metadata";
+import { readInstance, SmartLibrary } from "./smart";
+import { convertedComposite } from "./color";
+import { readClipBase } from "./clipping";
+import { hasBlendRanges } from "../core/ps-layers/blend";
 import { independentMasks } from "./masks";
 import { positionedText } from "../core/ps-layers/typesetting";
 import { printOutline } from "./outline";
@@ -93,6 +97,7 @@ const commonKeys = [
 async function properties(documentID: number, layer: any) {
   const keys = [...commonKeys];
   if (layer.kind === "text") keys.push("textKey");
+  if (layer.kind === "smartObject") keys.push("smartObject");
   if (["solidColor", "gradientFill", "pattern"].includes(layer.kind))
     keys.push("adjustment", "AGMStrokeStyleInfo", "fillEnabled", "pathBounds", "keyOriginType");
   return play({
@@ -124,6 +129,7 @@ export async function readDocument(
   job: Job,
   ctx: any,
   original?: any,
+  library: SmartLibrary = { sources: new Map(), opening: new Set(), notes: [] },
 ): Promise<PsDocument> {
   const doc: PsDocument = {
     width: source.width,
@@ -275,6 +281,25 @@ export async function readDocument(
           check(job, ctx);
           content = { kind: "appearance", reason: "形状源数据不可用 · " + String(e) };
         }
+      } else if (layer.kind === "smartObject") {
+        try {
+          const meta = await getMetadata(),
+            sourceLayer = meta.layers.get(layer.id);
+          if (!sourceLayer?.placedLayer) throw Error("缺少置入描述");
+          content = await readInstance(
+            source,
+            sourceLayer,
+            meta.files.get(sourceLayer.placedLayer.id),
+            d,
+            addon,
+            job,
+            ctx,
+            library,
+          );
+        } catch (error) {
+          check(job, ctx);
+          content = { kind: "appearance", reason: String(error) };
+        }
       } else if (d.layerKind === 2) content = { kind: "adjustment" };
       else if (layer.kind === "pixel" || layer.isBackgroundLayer) content = { kind: "pixels" };
       else content = { kind: "appearance", reason: "保留 Photoshop 的 " + layer.kind + " 外观" };
@@ -297,6 +322,13 @@ export async function readDocument(
         }
       }
       const blend = d.mode?._value ?? String(layer.blendMode);
+      let ranges = false;
+      try {
+        ranges = hasBlendRanges((await getMetadata()).layers.get(layer.id));
+      } catch {
+        check(job, ctx);
+      }
+
       nodes.push({
         id: layer.id,
         name: layer.name,
@@ -311,9 +343,20 @@ export async function readDocument(
         userMask: !!d.hasUserMask && d.userMaskEnabled !== false,
         vectorMask: !!d.hasVectorMask && d.vectorMaskEnabled !== false,
         effects: (!!d.layerFXVisible && !!d.layerEffects) || !!d.hasFilterMask,
-        backdropDependent: advancedBlend(d),
+        backdropDependent: advancedBlend(d) || ranges,
         content,
       });
+    }
+    for (let i = 0; i < nodes.length - 1; i++) {
+      const base = nodes[i];
+      if (base.visible && !base.clipped && nodes[i + 1].clipped) {
+        try {
+          const meta = (await getMetadata()).layers.get(base.id);
+          if (meta) base.clipBase = readClipBase(base, meta, addon);
+        } catch {
+          check(job, ctx);
+        }
+      }
     }
     return nodes;
   }
@@ -418,6 +461,13 @@ export async function capture(
 ): Promise<Asset | null> {
   const bounds = intersection(request.bounds, canvas(doc));
   if (!nonempty(bounds)) return null;
+  if (
+    request.read === "composite" &&
+    doc.compositeReason &&
+    (source.bitsPerChannel !== ps.constants.BitsPerChannelType.EIGHT ||
+      source.mode === ps.constants.DocumentMode.INDEXEDCOLOR)
+  )
+    return convertedComposite(source, bounds, assetFolder, request.id, ctx);
   if (request.read !== "isolated") {
     return pixels(
       source.id,

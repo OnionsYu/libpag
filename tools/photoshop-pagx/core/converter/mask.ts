@@ -18,6 +18,8 @@ export function maskStyle(mask: LayerMask, box: Bounds): string {
       width,
       height,
     );
+    if (mask.origin)
+      ink = [el("g", { transform: `translate(${mask.origin.x} ${mask.origin.y})` }, ink)];
   } else {
     const b = mask.bounds,
       w = b.right - b.left,

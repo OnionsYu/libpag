@@ -2,6 +2,8 @@ import { emitSubset, Assets } from "../core/converter/emit";
 import { planDocument } from "../core/converter/plan";
 import { activate, Addon, capture, check, getAddon, Job, ps, readDocument, storage } from "./host";
 
+import { vectorColorCopy } from "./color";
+
 export type Source = { kind: "current"; id: number } | { kind: "file"; entry: any };
 export const exportFormats = {
   pagx: { label: "PAGX", extension: "pagx" },
@@ -82,12 +84,16 @@ export async function exportDocument(
           activated = document.id;
           await activate(document.id);
           job.progress("正在读取 " + document.title, 0);
+          const normalized = await vectorColorCopy(document, ctx);
+          const inputDocument = normalized || document;
+          await activate(inputDocument.id);
           const snapshot = await readDocument(
-            document,
+            inputDocument,
             addon,
             job,
             ctx,
-            source.kind === "file" && !reused ? source.entry : undefined,
+            source.kind === "file" && !reused && !normalized ? source.entry : undefined,
+            { sources: new Map(), opening: new Set(), notes },
           );
           const plan = planDocument(snapshot);
           const assets: Assets = new Map();
@@ -99,7 +105,7 @@ export async function exportDocument(
             ctx.reportProgress({ value: fraction, commandName: "导出 " + layer.name });
             assets.set(
               layer.id,
-              await capture(document, snapshot, layer, assetsFolder, addon, ctx),
+              await capture(inputDocument, snapshot, layer, assetsFolder, addon, ctx),
             );
             if (layer.reason) notes.push(layer.name + " · " + layer.reason);
           }

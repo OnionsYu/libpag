@@ -20,7 +20,7 @@ export async function readMetadata(doc: any, original?: any) {
       useRawData: true,
       skipCompositeImageData: true,
       skipThumbnail: true,
-      skipLinkedFilesData: true,
+      skipLinkedFilesData: false,
       useImageData: true,
     });
     const layers = new Map<number, Layer>();
@@ -38,7 +38,12 @@ export async function readMetadata(doc: any, original?: any) {
     } catch {
       editors = [];
     }
-    return { layers, patterns, editors };
+    return {
+      layers,
+      patterns,
+      editors,
+      files: new Map((psd.linkedFiles || []).map((f) => [f.id, f])),
+    };
   } finally {
     if (temporary) await temporary.delete();
   }

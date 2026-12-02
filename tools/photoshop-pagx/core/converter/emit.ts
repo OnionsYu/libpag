@@ -15,12 +15,7 @@ function geometry(box: Bounds, x: number, y: number): string {
 function textStyle(run: TextRun): string {
   return `font-family:${cssFamily(run.family)};font-size:${run.size}px;font-weight:${run.weight};font-style:${run.italic ? "italic" : "normal"};color:${run.color};letter-spacing:${run.tracking}px;`;
 }
-export function emitSubset(
-  doc: PsDocument,
-  plan: Plan,
-  assets: Assets,
-  standalone = false,
-): string {
+export function emitScene(plan: Plan, assets: Assets): Element[] {
   function emit(node: Node, x: number, y: number): Element[] {
     if (!node.masks?.length) return emitContent(node, x, y);
     const box = node.bounds,
@@ -47,6 +42,7 @@ export function emitSubset(
   }
   function emitContent(node: Node, x: number, y: number): Element[] {
     const attrs = { id: node.id, name: node.name };
+    const blend = node.blendMode ? `mix-blend-mode:${node.blendMode};` : "";
     const b = node.bounds;
     const w = b.right - b.left,
       h = b.bottom - b.top;
@@ -54,10 +50,43 @@ export function emitSubset(
       if (!assets.has(node.id)) throw new Error("Missing capture for " + node.name);
       const asset = assets.get(node.id);
       if (!asset) return [];
-      return [el("img", { ...attrs, src: asset.src, style: geometry(asset.bounds, x, y) })];
+      return [
+        el("img", {
+          ...attrs,
+          src: asset.src,
+          style:
+            geometry(asset.bounds, x, y) +
+            blend +
+            (node.opacity !== undefined && node.opacity !== 1 ? `opacity:${node.opacity};` : ""),
+        }),
+      ];
     }
-    let style = geometry(b, x, y);
+    let style = geometry(b, x, y) + blend;
     if (node.opacity !== 1) style += `opacity:${node.opacity};`;
+    if (node.kind === "instance") {
+      const { source, matrix } = node.content;
+      const m = matrix.slice(),
+        pos = m.length === 6 ? 4 : 12;
+      // A projective translation is applied after perspective division.
+      if (m.length === 16) {
+        m[0] -= x * m[3];
+        m[1] -= y * m[3];
+        m[4] -= x * m[7];
+        m[5] -= y * m[7];
+      }
+      m[pos] -= x;
+      m[pos + 1] -= y;
+      const style =
+        `position:absolute;left:0;top:0;width:${source.width}px;height:${source.height}px;transform-origin:0 0;transform:${m.length === 6 ? "matrix" : "matrix3d"}(${m.join(",")});opacity:${node.opacity};` +
+        blend;
+      return [
+        el(
+          "div",
+          { ...attrs, style, "data-pagx-composition": source.id, "data-pagx-paint-order": "fixed" },
+          source.elements.map((e) => scopeElement(e, node.id + "-")),
+        ),
+      ];
+    }
     if (node.kind === "image")
       return [
         el("img", {
@@ -139,10 +168,35 @@ export function emitSubset(
       `margin:0;width:${w}px;text-align:${t.align};line-height:${t.vertical && !t.wrap ? w : t.lineHeight}px;white-space:${t.wrap ? "pre-wrap" : "pre"};`;
     return [el("div", { ...attrs, style }, [el("p", { style: paragraph }, children)])];
   }
+  return plan.nodes.flatMap((node) => emit(node, 0, 0));
+}
+function scopeElement(src: Element, prefix: string): Element {
+  const attrs = { ...src.attributes };
+  for (const [key, value] of Object.entries(attrs)) {
+    if (typeof value !== "string") continue;
+    if (key === "id") attrs[key] = prefix + value;
+    else if (key === "data-pagx-path-ops")
+      attrs[key] = value.replace(/:(\S+)/g, ":" + prefix + "$1");
+    else if (key === "href" && value.startsWith("#")) attrs[key] = "#" + prefix + value.slice(1);
+    else if (!value.includes("data:"))
+      attrs[key] = value.replace(/url\(#([^)]+)\)/g, "url(#" + prefix + "$1)");
+  }
+  return el(
+    src.tag,
+    attrs,
+    src.children.map((c) => (typeof c === "string" ? c : scopeElement(c, prefix))),
+  );
+}
+export function emitSubset(
+  doc: PsDocument,
+  plan: Plan,
+  assets: Assets,
+  standalone = false,
+): string {
   const body = el(
     "body",
     { style: `width:${doc.width}px;height:${doc.height}px;`, "data-pagx-paint-order": "fixed" },
-    plan.nodes.flatMap((node) => emit(node, 0, 0)),
+    emitScene(plan, assets),
   );
   if (!standalone) return serialize(el("html", {}, [body]));
   // In a browser the Photoshop canvas can be smaller or larger than the viewport.

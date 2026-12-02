@@ -29,6 +29,7 @@
 #include <unistd.h>
 #endif
 #include "pagx/HTMLImporter.h"
+#include "pagx/nodes/Composition.h"
 #include "pagx/PAGXExporter.h"
 #include "pagx/SVGImporter.h"
 #include "pagx/svg/SVGPathParser.h"
@@ -166,6 +167,14 @@ std::vector<std::string> ExportSubset(const std::string& subsetPath,
   }
   for (auto* layer : document->layers) {
     ExpandVectors(document.get(), layer);
+  }
+  // Expanding an inline SVG may append nodes to the document.
+  std::vector<pagx::Composition*> sources;
+  for (const auto& node : document->nodes) {
+    if (node->nodeType() == pagx::NodeType::Composition) sources.push_back(static_cast<pagx::Composition*>(node.get()));
+  }
+  for (auto* comp : sources) {
+    for (auto* layer : comp->layers) ExpandVectors(document.get(), layer);
   }
   auto base = fs::absolute(fs::u8path(subsetPath)).parent_path();
   EmbedImages(document.get(), fs::weakly_canonical(base / "assets"));

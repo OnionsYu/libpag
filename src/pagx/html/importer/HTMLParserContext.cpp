@@ -29,6 +29,7 @@
 #include "pagx/nodes/Animation.h"
 #include "pagx/nodes/AnimationObject.h"
 #include "pagx/nodes/Channel.h"
+#include "pagx/nodes/Composition.h"
 #include "pagx/nodes/Image.h"
 #include "pagx/nodes/Layer.h"
 #include "pagx/nodes/State.h"
@@ -385,6 +386,35 @@ std::shared_ptr<PAGXDocument> HTMLParserContext::parse(const uint8_t* data, size
   return parseDOM(dom);
 }
 
+// Instances carry ordinary child content for browser playback. Coalesce only explicitly shared
+// sources, keeping every instance's transform, blend, mask and effects on the owning Layer.
+static void ResolveCompositionLayers(PAGXDocument* document, HTMLIdAllocator* ids, Layer* layer,
+                                    std::unordered_map<std::string, Composition*>& sources,
+                                    std::unordered_set<std::string>& active) {
+  auto attr = layer->customData.find("pagx-composition");
+  std::string key = attr == layer->customData.end() ? "" : attr->second;
+  if (!key.empty() && layer->width > 0 && layer->height > 0 && layer->contents.empty() &&
+      active.insert(key).second) {
+    auto found = sources.find(key);
+    if (found == sources.end()) {
+      auto composition = document->makeNode<Composition>(ids->generateUnique("composition"));
+      composition->width = layer->width;
+      composition->height = layer->height;
+      composition->layers = std::move(layer->children);
+      layer->composition = composition;
+      sources.emplace(key, composition);
+      for (auto* child : composition->layers) ResolveCompositionLayers(document, ids, child, sources, active);
+    } else if (found->second->width == layer->width && found->second->height == layer->height) {
+      layer->children.clear();
+      layer->composition = found->second;
+    }
+    layer->customData.erase("pagx-composition");
+    active.erase(key);
+    return;
+  }
+  for (auto* child : layer->children) ResolveCompositionLayers(document, ids, child, sources, active);
+}
+
 std::shared_ptr<PAGXDocument> HTMLParserContext::parseDOM(const std::shared_ptr<XMLDOM>& dom) {
   auto root = dom->getRootNode();
   if (!root) {
@@ -542,6 +572,9 @@ std::shared_ptr<PAGXDocument> HTMLParserContext::parseDOM(const std::shared_ptr<
   buildAnimationStateMachine();
   suppressBackdropBlurUnderOpacityFade();
   flushFontFallbacksToDocument();
+  std::unordered_map<std::string, Composition*> compositions;
+  std::unordered_set<std::string> active;
+  for (auto* layer : _document->layers) ResolveCompositionLayers(_document.get(), _idAllocator.get(), layer, compositions, active);
   return _document;
 }
 

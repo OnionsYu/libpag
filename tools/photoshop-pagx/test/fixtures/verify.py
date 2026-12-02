@@ -160,6 +160,12 @@ def check_structure(scene, name):
         if (tags["Image"] != 1 or tags["ImagePattern"] != 1 or not tags["Ellipse"] or
                 tile.get("tileModeX") != "repeat" or tile.get("tileModeY") != "repeat"):
             raise ValueError("expected one embedded repeat cell and the source ellipse")
+    if name == "smart-objects" and (tags["Composition"] < 2 or not any(l.get("composition") for l in scene.iter("Layer"))):
+        raise ValueError("missing nested reusable smart object")
+    if name == "linked-object":
+        instances = [l for l in scene.iter("Layer") if l.get("composition")]
+        if len(instances) != 2 or len({l.get("composition") for l in instances}) != 1:
+            raise ValueError("linked instances must share a composition")
     if name == "blend-modes" and len([n for n in names if n.startswith("Mode ")]) != 27:
         raise ValueError("expected 27 blend mode groups")
     if name == "adjustment-gallery" and len([n for n in names if n.startswith("Adjust ")]) != 11:
@@ -217,6 +223,10 @@ def verify(args, folder):
                 good = mae <= 4 and similar_ink(reference, rendered)
             elif name in ("masks", "vector-mask"):
                 good = mae <= 1 and peak <= 16 and changed == 0
+            elif name == "blend-modes":
+                good = peak <= 3 and mae <= 0.5
+            elif name == "smart-objects":
+                good = mae <= 0.5 and changed <= 1
             elif name == "mixed-scene":
                 good = mae <= 2 and changed <= 3
             elif name in ("paths", "fills", "compound-paths", "pattern-fill", "clipping", "group-backdrop", "blend-if"):

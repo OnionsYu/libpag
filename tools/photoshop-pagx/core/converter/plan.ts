@@ -7,10 +7,14 @@ import {
   TextContent,
   PathContent,
   ImageContent,
+  InstanceContent,
   LayerMask,
 } from "../ps-layers/model";
 
+import { blendModes } from "../ps-layers/blend";
+
 interface Base {
+  blendMode?: string;
   masks?: LayerMask[];
   id: string;
   name: string;
@@ -22,9 +26,11 @@ export interface Raster extends Base {
   sourceIds: number[];
   read: "composite" | "isolated" | "pixels";
   reason?: string;
+  opacity?: number;
 }
 export type Node =
   | Raster
+  | (Base & { kind: "instance"; content: InstanceContent; opacity: number })
   | (Base & { kind: "image"; content: ImageContent; opacity: number })
   | (Base & { kind: "text"; content: TextContent; opacity: number })
   | (Base & { kind: "path"; content: PathContent; opacity: number })
@@ -47,7 +53,12 @@ function collectRasters(nodes: Node[]): Raster[] {
 }
 
 function needsBackdrop(layer: PsLayer): boolean {
-  if (layer.backdropDependent || (layer.blend !== "normal" && layer.blend !== "passThrough"))
+  if (
+    layer.backdropDependent ||
+    (layer.blend !== "normal" &&
+      layer.blend !== "passThrough" &&
+      (!blendModes[layer.blend] || layer.fillOpacity !== 1))
+  )
     return true;
   if (layer.content.kind === "adjustment") return !layer.clipped;
   return (
@@ -74,12 +85,12 @@ export function planDocument(doc: PsDocument): Plan {
     const id = "ps-" + layer.id;
     const { content, name } = layer;
     const bounds = content.kind === "text" ? content.box : layer.bounds;
-    const base = { id, name, bounds, masks: layer.masks };
+    const base = { id, name, bounds, masks: layer.masks, blendMode: blendModes[layer.blend] };
     if (!nonempty(bounds)) return;
     const needsMask =
       !layer.masks && (layer.userMask || (layer.vectorMask && content.kind !== "path"));
     let reason: string | undefined;
-    if (needsMask || layer.effects || layer.fillOpacity !== 1)
+    if (needsMask || layer.effects || (layer.fillOpacity !== 1 && content.kind === "group"))
       reason = "图层蒙版、样式或填充不透明度";
     else if (content.kind === "appearance") reason = content.reason;
     if (reason) return raster(id, name, layer.bounds, [layer.id], "isolated", reason);
@@ -98,17 +109,25 @@ export function planDocument(doc: PsDocument): Plan {
         ...base,
         kind: "group",
         children,
-        opacity: layer.opacity,
+        opacity: layer.opacity * layer.fillOpacity,
         isolated: layer.blend !== "passThrough",
         background: content.artboard?.background,
       };
     }
+    if (content.kind === "instance")
+      return { ...base, kind: "instance", content, opacity: layer.opacity * layer.fillOpacity };
     if (content.kind === "image")
-      return { ...base, kind: "image", content, opacity: layer.opacity };
-    if (content.kind === "text") return { ...base, kind: "text", content, opacity: layer.opacity };
-    if (content.kind === "path") return { ...base, kind: "path", content, opacity: layer.opacity };
+      return { ...base, kind: "image", content, opacity: layer.opacity * layer.fillOpacity };
+    if (content.kind === "text")
+      return { ...base, kind: "text", content, opacity: layer.opacity * layer.fillOpacity };
+    if (content.kind === "path")
+      return { ...base, kind: "path", content, opacity: layer.opacity * layer.fillOpacity };
     // Raw pixels contain no layer opacity. The isolated composite bakes it exactly once.
-    return raster(id, name, bounds, [layer.id], layer.opacity === 1 ? "pixels" : "isolated");
+    return {
+      ...raster(id, name, bounds, [layer.id], "pixels"),
+      opacity: layer.opacity * layer.fillOpacity,
+      blendMode: base.blendMode,
+    };
   }
   function stack(all: PsLayer[], scope: Bounds, root = false): Node[] {
     // Form clipping chains before dropping hidden layers: an invisible base hides its clipped siblings.
@@ -142,6 +161,39 @@ export function planDocument(doc: PsDocument): Plan {
     }
     for (const chain of visible.slice(lastBackdrop + 1)) {
       if (chain.length > 1) {
+        const [base, ...clips] = chain;
+        if (
+          base.clipBase &&
+          clips.every((l) => l.content.kind !== "adjustment" && !needsBackdrop(l))
+        ) {
+          const opaque = single({
+            ...base,
+            content: base.clipBase.opaque,
+            opacity: 1,
+            blend: "normal",
+            vectorMask: false,
+          });
+          if (opaque) {
+            nodes.push({
+              kind: "group",
+              id: "clip-" + base.id,
+              name: base.name,
+              bounds: base.bounds,
+              opacity: base.opacity,
+              blendMode: blendModes[base.blend],
+              isolated: true,
+              masks: [base.clipBase.mask],
+              children: [
+                opaque,
+                ...clips.flatMap((l) => {
+                  const n = single(l);
+                  return n ? [n] : [];
+                }),
+              ],
+            });
+            continue;
+          }
+        }
         nodes.push(
           raster(
             "clip-" + chain[0].id,

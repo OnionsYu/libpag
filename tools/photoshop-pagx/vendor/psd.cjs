@@ -22,3 +22,5 @@ exports.textEditors = (data) => {
   const decoded = decodeEngineData2(parseEngineData(toByteArray(data), {}));
   return decoded.EngineDict["Editors?"] || [];
 };
+
+exports.encodeBase64 = require("base64-js").fromByteArray;
