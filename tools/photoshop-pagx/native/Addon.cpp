@@ -39,6 +39,24 @@ std::string ReadString(addon_env env, addon_value value) {
   return text;
 }
 
+addon_value SupportsSVG(addon_env env, addon_callback_info info) {
+  try {
+    addon_value arg = nullptr;
+    size_t argc = 1, size = 0;
+    void* buffer = nullptr;
+    Require(UxpAddonApis.uxp_addon_get_cb_info(env, info, &argc, &arg, nullptr, nullptr));
+    if (argc != 1) throw std::runtime_error("Expected an SVG buffer");
+    Require(UxpAddonApis.uxp_addon_get_arraybuffer_info(env, arg, &buffer, &size));
+    addon_value result = nullptr;
+    Require(UxpAddonApis.uxp_addon_get_boolean(
+        env, ps_export::SupportsSVG(static_cast<const uint8_t*>(buffer), size), &result));
+    return result;
+  } catch (const std::exception& e) {
+    UxpAddonApis.uxp_addon_throw_error(env, nullptr, e.what());
+    return nullptr;
+  }
+}
+
 addon_value CombinePaths(addon_env env, addon_callback_info info) {
   try {
     addon_value arg = nullptr;
@@ -176,6 +194,8 @@ addon_value SameFile(addon_env env, addon_callback_info info) {
 
 addon_value Init(addon_env env, addon_value exports, const addon_apis& api) {
   addon_value fn = nullptr;
+  Require(api.uxp_addon_create_function(env, "supportsSVG", 11, SupportsSVG, nullptr, &fn));
+  Require(api.uxp_addon_set_named_property(env, exports, "supportsSVG", fn));
   Require(api.uxp_addon_create_function(env, "combinePaths", 12, CombinePaths, nullptr, &fn));
   Require(api.uxp_addon_set_named_property(env, exports, "combinePaths", fn));
   Require(api.uxp_addon_create_function(env, "exportSubset", 12, ExportSubset, nullptr, &fn));

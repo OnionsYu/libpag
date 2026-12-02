@@ -7,7 +7,17 @@ export function geometryElement(shape: Geometry, attrs: Attributes): Element {
     const { type, bounds: b } = shape.primitive;
     const width = b.right - b.left,
       height = b.bottom - b.top;
-    if (type === "rect") return el("rect", { x: b.left, y: b.top, width, height, ...attrs });
+    if (type === "rect")
+      return el("rect", {
+        x: b.left,
+        y: b.top,
+        width,
+        height,
+        ...(shape.primitive.radius
+          ? { rx: shape.primitive.radius, ry: shape.primitive.radius }
+          : {}),
+        ...attrs,
+      });
     return el("ellipse", {
       cx: b.left + width / 2,
       cy: b.top + height / 2,

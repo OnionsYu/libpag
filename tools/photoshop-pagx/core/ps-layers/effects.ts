@@ -21,6 +21,7 @@ export function shapeEffects(
   extent: Bounds,
   resources: PaintResources,
   fillOpacity: number,
+  globalAngle: number,
 ): PathContent | undefined {
   // Geometry with its own translucent paint/stroke supplies a different Photoshop style matte.
   if (content.stroke || typeof content.fill !== "string" || !content.fill.startsWith("#")) return;
@@ -66,7 +67,6 @@ export function shapeEffects(
     } else if (type === "dropShadow" || type === "innerShadow") {
       if (
         !["normal", "multiply"].includes(mode) ||
-        item.useGlobalAngle ||
         number(item.noise ?? 0) !== 0 ||
         number(item.chokeMatte ?? 0) !== 0 ||
         item.transferSpec?.curve?.length
@@ -74,7 +74,9 @@ export function shapeEffects(
         return;
       const color = rgb(item.color);
       if (!color) return;
-      const angle = (number(item.localLightingAngle ?? 120) * Math.PI) / 180,
+      const angle =
+          ((item.useGlobalAngle ? globalAngle : number(item.localLightingAngle ?? 120)) * Math.PI) /
+          180,
         distance = number(item.distance ?? 0) * scale;
       effects.shadows.push({
         inner: type === "innerShadow",

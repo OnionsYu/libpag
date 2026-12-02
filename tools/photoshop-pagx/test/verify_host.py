@@ -2,6 +2,8 @@
 import argparse
 import base64
 import json
+import re
+from urllib.parse import unquote
 from pathlib import Path
 import shutil
 import subprocess
@@ -30,6 +32,8 @@ def compare(folder, name, renderer, temporary, tolerance):
     difference = ImageChops.difference(original, rendered)
     averages = ImageStat.Stat(difference).mean
     assert max(averages) <= tolerance, (name, averages)
+    if name == "clipped":
+        assert max(upper for _, upper in difference.getextrema()) <= 1
     if name == "unsaved":
         # Font rasterizers can differ at the edges. Check the ink position independently.
         assert all(abs(a - b) <= 2 for a, b in zip(original.getbbox(), rendered.getbbox()))
@@ -46,6 +50,9 @@ def compare(folder, name, renderer, temporary, tolerance):
         assert any(l.get("id", "").startswith("ps-") and l.find(".//ImagePattern") is None
                    and any(e.tag in ("Rectangle", "Ellipse", "Path") for e in l.iter())
                    for l in xml.iter("Layer")) and xml.find(".//Image") is not None
+        photo = xml.find(".//Layer[@name='vector mask layer']")
+        assert photo is not None and photo.get("mask")
+        assert any(l.get("composition") and l.get("matrix") for l in photo.iter("Layer"))
     elif name == "artboards":
         assert sum(layer.get("clipToBounds") == "true" for layer in xml.iter("Layer")) == 2
 
@@ -56,7 +63,13 @@ def verify_subset(folder, name, renderer, temporary):
     shutil.copyfile(folder / f"{name}.subset.html", html)
     root = ET.parse(html).getroot()
     assert root.tag == "html" and root.find("head/meta").get("charset") == "utf-8"
-    sources = [image.attrib["src"] for image in root.iter("img")]
+    sources = {image.attrib["src"] for image in root.iter("img")}
+    # An independently sampled mask embeds its own PNG inside a percent-encoded SVG.
+    for node in root.iter():
+        for payload in re.findall(r'data:image/svg\+xml,([^")]+)', node.get("style", "")):
+            mask = ET.fromstring(unquote(payload))
+            sources.update(image.attrib["href"] for image in mask.iter()
+                           if image.tag.rsplit("}", 1)[-1] == "image")
     for src in sources:
         prefix, encoded = src.split(",", 1)
         assert prefix == "data:image/png;base64"
@@ -64,7 +77,7 @@ def verify_subset(folder, name, renderer, temporary):
     original = ET.parse(folder / f"{name}.pagx")
     assert set(sources) == {image.attrib["source"] for image in original.iter("Image")}
     if name == "modified":
-        assert sources and root.find(".//svg/path") is not None
+        assert sources and any(e.tag in ("path", "rect", "ellipse") for svg in root.iter("svg") for e in svg)
     if name == "unsaved":
         assert root.find(".//svg/text").text == "PAGX Title"
     converted = temporary / f"{name}-imported.pagx"
@@ -97,9 +110,9 @@ def main():
     assert (args.results / "cancel.pagx").read_text() == "previous"
     assert (args.results / "cancel.subset.html").read_text() == "previous HTML"
     with tempfile.TemporaryDirectory() as temp:
-        # A composite and the controlled raster/artboard cases match Photoshop exactly.
-        # The remaining fixtures preserve editable paths or glyphs with different antialiasing.
-        for name, tolerance in {"file": 0, "current": 0, "artboards": 0, "clipped": 0,
+        # The clip keeps its source alpha separately: integer compositing can round by one.
+        # Native geometry and system glyphs have their own antialiasing at the edge.
+        for name, tolerance in {"file": 0, "current": 0, "artboards": 0, "clipped": 0.1,
                                 "sixteen": 0, "modified": 0.5, "unsaved": 4}.items():
             compare(args.results, name, args.pagx, Path(temp), tolerance)
         for name in ("file", "modified", "unsaved", "clipped"):

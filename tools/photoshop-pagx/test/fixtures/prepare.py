@@ -24,7 +24,7 @@ def main():
         parser.error("Missing PSD corpus")
     shutil.copytree(here.parent.parent / "dist", target, dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns(".uxprc", ".DS_Store"))
-    for script in ("recipes.js", "run.js"):
+    for script in ("recipes.js", "run.js", "reference.js"):
         shutil.copyfile(here / script, target / script)
     if not args.generate:
         shutil.copytree(here / "psd", target / "psd", ignore=shutil.ignore_patterns(".DS_Store"))

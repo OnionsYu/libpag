@@ -38,6 +38,14 @@ def build():
     pdf = HERE / "node_modules" / "pdf-lib"
     shutil.copy2(pdf / "dist" / "pdf-lib.min.js", vendor / "pdf-lib.js")
     shutil.copy2(pdf / "LICENSE.md", vendor / "pdf-lib-LICENSE")
+    for package, name, label in [
+        ("base64-js", "LICENSE", "base64-js"), ("pako", "LICENSE", "pako"),
+        ("pdf-lib/node_modules/pako", "LICENSE", "pako-1"),
+        ("@pdf-lib/standard-fonts", "LICENSE.md", "standard-fonts"),
+        ("@pdf-lib/upng", "LICENSE", "upng"), ("tslib", "LICENSE.txt", "tslib"),
+        ("tslib", "CopyrightNotice.txt", "tslib-copyright"),
+    ]:
+        shutil.copy2(HERE / "node_modules" / package / name, vendor / (label + "-LICENSE"))
     for file in ("manifest.json", "index.html", "main.js"):
         shutil.copy2(HERE / file, dist / file)
     shutil.copytree(HERE / "icons", dist / "icons", dirs_exist_ok=True)

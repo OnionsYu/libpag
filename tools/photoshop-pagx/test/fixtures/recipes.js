@@ -175,6 +175,45 @@ const recipes = {
       await shape(doc,kind,rect(7+i*83,24,82+i*83,146),gradient(kind));
     }
   },
+  async "vector-adjustment"(doc) {
+    const base = await shape(doc, "Adjusted ellipse", rect(15, 23, 188, 137, "ellipse"), solid(68, 131, 168));
+    const adjustmentLayer = await adjustment(doc, "Invert 65", { _obj: "invert" });
+    adjustmentLayer.opacity = 65;
+    await group(doc, "Adjusted group", [base, adjustmentLayer]);
+    await shape(doc, "Unaffected marker", rect(176, 99, 239, 151), solid(175, 83, 57));
+  },
+  async "vector-object"(doc) {
+    const temp = await storage.localFileSystem.getTemporaryFolder();
+    const svg = await temp.createFile("pagx-shape-" + Date.now() + ".svg");
+    try {
+      await svg.write('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60" viewBox="0 0 100 60"><rect width="100" height="60" fill="#41677f"/><ellipse cx="48" cy="29" rx="32" ry="21" fill="#c69871"/></svg>');
+      await play({_obj:"placeEvent",null:{_path:storage.localFileSystem.createSessionToken(svg),_kind:"local"},linked:false});
+      doc.activeLayers[0].name="Embedded SVG";
+      const twin=await doc.activeLayers[0].duplicate();
+      twin.name="Second SVG";
+      await twin.translate(43,35);
+    } finally {await svg.delete();}
+  },
+  async "smart-blur"(doc) {
+    await shape(doc,"Filter source",rect(27,27,138,113,"ellipse"),solid(201,89,65));
+    await play({_obj:"newPlacedLayer"});
+    const source=doc.activeLayers[0];
+    source.name="Editable master";
+    const copy=await source.duplicate();
+    copy.name="Blurred instance";
+    await copy.translate(85,29);
+    doc.activeLayers=[copy];
+    await copy.applyGaussianBlur(4);
+  },
+  async "smart-filter-mask"(doc) {
+    await recipes["smart-blur"](doc);
+    const layer=doc.activeLayers[0];
+    await play({_obj:"select", _target:[{_ref:"channel",_enum:"channel",_value:"filterMask"},...target(layer)]});
+    await doc.selection.selectRectangle({left:0,top:0,right:169,bottom:doc.height});
+    await play({_obj:"fill",using:en("fillContents","color"),color:rgb(0,0,0),opacity:pct(100),mode:en("blendMode","normal")});
+    await doc.selection.deselect();
+    await play({_obj:"select",_target:[{_ref:"channel",_enum:"channel",_value:"RGB"}]});
+  },
   async "soft-shape"(doc) {
     const layer = await shape(doc, "Soft vector shape", rect(36, 29, 218, 131, "ellipse"), solid(85, 165, 103));
     layer.vectorMaskDensity = 74;

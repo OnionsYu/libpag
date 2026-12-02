@@ -187,20 +187,42 @@ export function readShape(
     simple &&
     nonempty(basis) &&
     !origin.keyOriginShapeInvalidated &&
-    (!transform ||
-      (transform.xx === 1 &&
-        transform.yy === 1 &&
-        !transform.xy &&
-        !transform.yx &&
-        !transform.tx &&
-        !transform.ty)) &&
-    !stroke?.strokeStyleLineDashSet?.length &&
-    (origin.keyOriginType === 1 || origin.keyOriginType === 5)
+    !origin.keyShapeInvalidated &&
+    !transform?.xy &&
+    !transform?.yx &&
+    path!.pathContents.pathComponents[0].subpathListKey[0].points.length <= 8 &&
+    !stroke?.strokeStyleLineDashSet?.length
   ) {
-    geometry.primitive = {
-      type: origin.keyOriginType === 1 ? "rect" : "ellipse",
-      bounds: local(basis, box),
-    };
+    // Photoshop can store an already translated live-shape box and a nonzero origin transform
+    // when it crops a smart object's PSB. Verify the current anchors before using the live box.
+    const points = path!.pathContents.pathComponents[0].subpathListKey[0].points as Descriptor[];
+    const xs = points.map((p) => length(p.anchor.horizontal, ppi)),
+      ys = points.map((p) => length(p.anchor.vertical, ppi));
+    const epsilon = Math.max(
+      0.001,
+      (extent.right - extent.left + extent.bottom - extent.top) / 0x1000000,
+    );
+    const matches =
+      Math.abs(Math.min(...xs) - basis.left) <= epsilon &&
+      Math.abs(Math.max(...xs) - basis.right) <= epsilon &&
+      Math.abs(Math.min(...ys) - basis.top) <= epsilon &&
+      Math.abs(Math.max(...ys) - basis.bottom) <= epsilon;
+    if (matches && origin.keyOriginType === 5)
+      geometry.primitive = { type: "ellipse", bounds: local(basis, box) };
+    else if (matches && (origin.keyOriginType === 1 || origin.keyOriginType === 2)) {
+      const radii = origin.keyOriginRRectRadii;
+      const corners = radii
+        ? ["topLeft", "topRight", "bottomLeft", "bottomRight"].map((k) => length(radii[k], ppi))
+        : origin.keyOriginType === 1
+          ? [0]
+          : [];
+      if (
+        corners.length &&
+        corners.every((v) => Number.isFinite(v) && v === corners[0] && v >= 0) &&
+        (!corners[0] || !transform || (transform.xx === 1 && transform.yy === 1))
+      )
+        geometry.primitive = { type: "rect", bounds: local(basis, box), radius: corners[0] };
+    }
   }
   const aligned =
     hasMask && nonempty(basis) && simple

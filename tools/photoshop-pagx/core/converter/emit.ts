@@ -18,14 +18,33 @@ function textStyle(run: TextRun): string {
 }
 export function emitScene(plan: Plan, assets: Assets): Element[] {
   function emit(node: Node, x: number, y: number): Element[] {
-    if (!node.masks?.length) return emitContent(node, x, y);
+    const filter =
+      node.kind === "instance" ? node.content.blurs?.map((r) => `blur(${r}px)`).join(" ") : "";
+    if (!node.masks?.length && !filter) return emitContent(node, x, y);
     const box = node.bounds,
       children = emitContent({ ...node, blendMode: undefined, opacity: 1 }, box.left, box.top);
     if (!children.length) return [];
     children[0].attributes.id = node.id + "-content";
     delete children[0].attributes.name;
     let result = children;
-    for (let i = node.masks.length - 1; i >= 0; i--) {
+    const masks = node.masks || [];
+    if (filter) {
+      const sole = !masks.length;
+      result = [
+        el(
+          "div",
+          {
+            ...(sole ? { id: node.id, name: node.name } : {}),
+            style:
+              geometry(box, sole ? x : box.left, sole ? y : box.top) +
+              `filter:${filter};` +
+              (sole ? compositing(node) : ""),
+          },
+          result,
+        ),
+      ];
+    }
+    for (let i = masks.length - 1; i >= 0; i--) {
       result = [
         el(
           "div",
@@ -33,7 +52,7 @@ export function emitScene(plan: Plan, assets: Assets): Element[] {
             ...(i === 0 ? { id: node.id, name: node.name } : {}),
             style:
               geometry(box, i === 0 ? x : box.left, i === 0 ? y : box.top) +
-              maskStyle(node.masks[i], box) +
+              maskStyle(masks[i], box) +
               (i === 0 ? compositing(node) : ""),
           },
           result,
@@ -100,6 +119,7 @@ export function emitScene(plan: Plan, assets: Assets): Element[] {
       ];
     if (node.kind === "group") {
       if (node.isolated) style += "isolation:isolate;";
+      if (node.invert !== undefined) style += `filter:invert(${node.invert});`;
       if (node.background !== undefined)
         style += `overflow:hidden;background-color:${node.background};`;
       return [

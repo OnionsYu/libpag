@@ -23,25 +23,68 @@
 #include <stdexcept>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 #ifdef _WIN32
 #include <windows.h>
 #else
 #include <unistd.h>
 #endif
 #include "pagx/HTMLImporter.h"
-#include "pagx/nodes/Composition.h"
 #include "pagx/PAGXExporter.h"
 #include "pagx/SVGImporter.h"
+#include "pagx/nodes/Composition.h"
 #include "pagx/svg/SVGPathParser.h"
-#include "renderer/ToTGFX.h"
 #include "pagx/utils/ImageFormatUtils.h"
 #include "pagx/utils/ImageMime.h"
 #include "pagx/utils/ImportLayerContents.h"
+#include "pagx/xml/XMLDOM.h"
+#include "renderer/ToTGFX.h"
 #include "tgfx/core/ImageCodec.h"
 #include "tgfx/core/Pixmap.h"
 
 namespace ps_export {
 namespace fs = std::filesystem;
+
+// PSD smart objects may carry Illustrator, PDF, or SVG source. Accept self-contained static
+// SVG features which the vector importer understands before committing to an editable master.
+bool SupportsSVG(const uint8_t* bytes, size_t size) {
+  auto dom = pagx::XMLDOM::Make(bytes, size);
+  auto root = dom ? dom->getRootNode() : nullptr;
+  if (!root || root->name != "svg") return false;
+  static const std::unordered_set<std::string> elements = {
+      "svg",     "g",       "defs",     "title",          "desc",
+      "rect",    "ellipse", "circle",   "line",           "polyline",
+      "polygon", "path",    "use",      "linearGradient", "radialGradient",
+      "stop",    "pattern", "image",    "clipPath",       "mask",
+      "text",    "tspan",   "textPath", "marker"};
+  std::vector<const pagx::DOMNode*> pending = {root.get()};
+  while (!pending.empty()) {
+    auto node = pending.back();
+    pending.pop_back();
+    if (node->type != pagx::DOMNodeType::Element) continue;
+    if (elements.count(node->name) == 0) return false;
+    for (const auto& attr : node->attributes) {
+      if (attr.name == "href" || attr.name == "xlink:href") {
+        if (attr.value.empty() ||
+            (attr.value[0] != '#' &&
+             !(node->name == "image" && attr.value.compare(0, 11, "data:image/") == 0)))
+          return false;
+      }
+    }
+    for (auto child = node->getFirstChild(); child; child = child->getNextSibling()) {
+      pending.push_back(child.get());
+    }
+  }
+  auto svg =
+      pagx::SVGImporter::ParseString(std::string(reinterpret_cast<const char*>(bytes), size));
+  if (!svg || !svg->errors.empty() || !svg->getExternalFilePaths().empty() ||
+      svg->hasUnresolvedImports())
+    return false;
+  for (const auto& font : svg->getRequiredFonts()) {
+    if (!svg->fontConfig().registerSystemFont(font)) return false;
+  }
+  return !svg->layers.empty();
+}
 
 // Produce the browser path from the same ordered operands carried by the editable SVG.
 std::string CombinePaths(const std::string& operands) {

@@ -76,6 +76,7 @@ export function independentMasks(
   }
   if (
     content.kind !== "image" &&
+    content.kind !== "instance" &&
     content.kind !== "path" &&
     content.kind !== "text" &&
     content.kind !== "group"

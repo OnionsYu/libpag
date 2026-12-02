@@ -28,6 +28,8 @@ def check(binary):
           <div id="title" name="同名"><p style="font-family:Arial;font-size:12px">A &amp; B</p></div>
           <svg id="vector" name="同名" width="8" height="8"><path d="M0 7 Q2 0 8 7 Z" fill="red"/></svg>
           <img id="photo" src="assets/layer.png" style="width:1px;height:1px"/>
+          <div id="first" data-pagx-composition="shape" style="width:5px;height:6px"><svg width="5" height="6"><ellipse cx="2" cy="3" rx="2" ry="3"/></svg></div>
+          <div id="second" data-pagx-composition="shape" style="width:5px;height:6px"><svg width="5" height="6"><ellipse cx="2" cy="3" rx="2" ry="3"/></svg></div>
           </body></html>""", encoding="utf-8")
         output = root / "out.pagx"
         subprocess.run([binary, html, output], check=True)
@@ -38,6 +40,8 @@ def check(binary):
         assert doc.find(".//GlyphRun") is not None
         assert doc.find(".//Path") is not None and doc.find(".//svg") is None
         assert doc.find(".//Image").get("source").startswith("data:image/png;base64,")
+        copies = [doc.find(f".//Layer[@id='{key}']").get("composition") for key in ("first", "second")]
+        assert copies[0] and copies[0] == copies[1] and len(list(doc.iter("Ellipse"))) == 1
         image.unlink()
         assert subprocess.run([binary, html, output], capture_output=True).returncode != 0
         assert output.read_bytes() == data

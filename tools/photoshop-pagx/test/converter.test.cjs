@@ -218,3 +218,39 @@ test("gradient paint kinds preserve the same color order and reverse flag", () =
     }
   }
 });
+
+test("a native invert consumes just the lower siblings in its compositing scope", () => {
+  const shape = {kind: "path", d: "M0 0H4V4Z", rule: "nonzero", fill: "#682338"};
+  const invert = layer(2, {kind: "adjustment", invert: true}, {opacity: 0.5});
+  const group = layer(3, {kind: "group", children: [layer(1, shape), invert]});
+  const input = doc([layer(4, shape), group, layer(5, shape)]);
+  const plan = planDocument(input);
+  assert.equal(plan.rasters.length, 0);
+  const filtered = plan.nodes[1].children[0];
+  assert.equal(filtered.invert, 0.5);
+  assert.deepEqual(filtered.children.map(node => node.id), ["ps-1"]);
+  assert.match(emitSubset(input, plan, new Map()), /filter:invert\(0\.5\)/);
+  group.blend = "passThrough";
+  assert.deepEqual(planDocument(input).rasters.map(r => r.sourceIds), [[4, 3]]);
+});
+
+test("live rounded rectangles retain equal radii only when the path matches the primitive", () => {
+  const {readShape} = require("../dist/core/ps-layers/shape");
+  const box = {left: 0, top: 0, right: 10, bottom: 10};
+  const origin = {keyOriginType: 2, keyOriginShapeBBox: box,
+    keyOriginRRectRadii: {topLeft: 2, topRight: 2, bottomLeft: 2, bottomRight: 2}};
+  const desc = {hasVectorMask: true, keyOriginType: [origin],
+    adjustment: [{_obj: "solidColorLayer", color: {red: 16, green: 32, blue: 48}}]};
+  const points = [[2,0], [8,0], [10,2], [10,8], [8,10], [2,10], [0,8], [0,2]]
+    .map(([horizontal, vertical]) => ({anchor: {horizontal, vertical}}));
+  const path = {pathContents: {pathComponents: [{shapeOperation: {_value: "add"},
+    subpathListKey: [{closedSubpath: true, points}]}]}};
+  const read = () => readShape(desc, path, box, 72, box, () => "", {});
+  assert.equal(read().primitive.radius, 2);
+  origin.keyOriginRRectRadii.bottomLeft = 3;
+  assert.equal(read().primitive, undefined);
+  assert.equal(read().kind, "path");
+  origin.keyOriginRRectRadii.bottomLeft = 2;
+  origin.keyOriginShapeBBox = {...box, right: 12};
+  assert.equal(read().primitive, undefined);
+});

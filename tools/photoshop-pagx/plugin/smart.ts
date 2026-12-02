@@ -1,13 +1,26 @@
-import type { Layer, LinkedFile } from "ag-psd";
+import type { FilterEffectsMask, Layer, LinkedFile, PlacedLayer } from "ag-psd";
 import type { Asset } from "../core/converter/emit";
 import { emitScene } from "../core/converter/emit";
+import { el } from "../core/subhtml/document";
 import { planDocument } from "../core/converter/plan";
+import { vectorColorCopy } from "./color";
 import type { Descriptor } from "../core/ps-layers/descriptors";
 import type { InstanceContent } from "../core/ps-layers/model";
-import { activate, capture, check, readDocument, ps, storage, Addon, Job } from "./host";
+import {
+  activate,
+  capture,
+  check,
+  readDocument,
+  ps,
+  storage,
+  Addon,
+  Job,
+} from "./host";
 declare function require(name: string): any;
 const binary = require("uxp").storage.formats.binary;
-type Master = InstanceContent["source"];
+type Master = InstanceContent["source"] & {
+  pixelSamples?: Map<string, InstanceContent["source"]>;
+};
 export interface SmartLibrary {
   sources: Map<string, Master>;
   opening: Set<string>;
@@ -30,7 +43,8 @@ function placement(q: number[], w: number, h: number) {
   if (Math.abs(det) < 1e-8) throw Error("变换四边形退化");
   const g = (dx * d - b * dy) / det,
     k = (a * dy - dx * c) / det;
-  if (Math.min(1 + g, 1 + k, 1 + g + k) <= 0) throw Error("投影变换穿过相机平面");
+  if (Math.min(1 + g, 1 + k, 1 + g + k) <= 0)
+    throw Error("投影变换穿过相机平面");
   return [
     (x1 - x + g * x1) / w,
     (y1 - y + g * y1) / w,
@@ -51,16 +65,141 @@ function placement(q: number[], w: number, h: number) {
   ];
 }
 function extension(b: Uint8Array) {
-  if (b[0] === 56 && b[1] === 66 && b[2] === 80 && b[3] === 83) return b[5] === 2 ? "psb" : "psd";
+  if (b[0] === 56 && b[1] === 66 && b[2] === 80 && b[3] === 83)
+    return b[5] === 2 ? "psb" : "psd";
   if (b[0] === 137 && b[1] === 80 && b[2] === 78 && b[3] === 71) return "png";
   if (b[0] === 255 && b[1] === 216) return "jpg";
   if (b[0] === 71 && b[1] === 73 && b[2] === 70) return "gif";
   throw Error("智能对象源格式不能作为分层文档读取");
 }
+// Photoshop stores its own resampling of an embedded photograph in the placed layer's
+// color channels. Masks are separate PSD channels. Use those samples only when they cover
+// the entire transformed master on the document pixel grid, before masks or layer effects.
+function sampledMaster(
+  source: Master,
+  layer: Layer,
+  matrix: number[],
+  addon: Addon,
+): Master {
+  const samples = source.pixelSamples;
+  if (
+    !samples ||
+    layer.placedLayer?.external ||
+    layer.placedLayer?.filter ||
+    matrix.length !== 6
+  )
+    return source;
+  const [sx, skewY, skewX, sy, x, y] = matrix;
+  if (
+    skewX !== 0 ||
+    skewY !== 0 ||
+    sx <= 0 ||
+    sy <= 0 ||
+    sx > 1 ||
+    sy > 1 ||
+    (sx === 1 && sy === 1) ||
+    layer.left !== x ||
+    layer.top !== y ||
+    layer.right === undefined ||
+    layer.bottom === undefined
+  )
+    return source;
+  const width = layer.right - x,
+    height = layer.bottom - y;
+  if (
+    Math.abs(source.width * sx - width) > 1e-6 ||
+    Math.abs(source.height * sy - height) > 1e-6
+  )
+    return source;
+  let pixels;
+  try {
+    pixels = require("../vendor/ag-psd.js").getLayerImageData(layer);
+  } catch {
+    return source;
+  }
+  if (
+    !pixels ||
+    pixels.width !== width ||
+    pixels.height !== height ||
+    pixels.data.length !== width * height * 4
+  )
+    return source;
+  const src = addon.pixelsToDataURI(pixels.data.buffer, width, height, 4);
+  let sampled = samples.get(src);
+  if (!sampled) {
+    const original = source.elements[0];
+    sampled = {
+      id: source.id + "-sample-" + samples.size,
+      width: source.width,
+      height: source.height,
+      elements: [
+        el("img", {
+          id: original.attributes.id,
+          name: original.attributes.name,
+          src,
+          style: `position:absolute;left:0;top:0;width:${source.width}px;height:${source.height}px;`,
+        }),
+      ],
+    };
+    samples.set(src, sampled);
+  }
+  return sampled;
+}
+function filterRadii(
+  placed: PlacedLayer,
+  mask: FilterEffectsMask | undefined,
+  hasFilterMask: boolean,
+  width: number,
+  height: number,
+): number[] {
+  const fx = placed.filter;
+  if (!fx) {
+    if (hasFilterMask) throw Error("实例滤镜描述缺失");
+    return [];
+  }
+  if (!fx.enabled) return [];
+  if (!fx.validAtPosition) throw Error("智能滤镜当前放置位置无效");
+  const blurs: number[] = [];
+  for (const item of fx.list.filter((f) => f.enabled)) {
+    if (
+      item.type !== "gaussian blur" ||
+      item.blendMode !== "normal" ||
+      item.opacity !== 1 ||
+      item.filter.radius.units !== "Pixels" ||
+      !Number.isFinite(item.filter.radius.value) ||
+      item.filter.radius.value < 0
+    )
+      throw Error("实例的智能滤镜组合需要 Photoshop 合成");
+    if (item.filter.radius.value > 0) blurs.push(item.filter.radius.value);
+  }
+  if (blurs.length && hasFilterMask && fx.maskEnabled) {
+    const extra = mask?.extra;
+    if (
+      !mask ||
+      !extra ||
+      mask.depth !== 8 ||
+      (!fx.maskExtendWithWhite &&
+        (extra.left > 0 ||
+          extra.top > 0 ||
+          extra.right < width ||
+          extra.bottom < height))
+    )
+      throw Error("未能读取完整的智能滤镜蒙版");
+    const pixels =
+      require("../vendor/ag-psd.js").getFilterEffectsMaskExtraImageData(mask);
+    if (
+      !pixels ||
+      pixels.data.some((v: number, i: number) => i % 4 === 0 && v !== 255)
+    )
+      throw Error("智能滤镜使用局部蒙版");
+  }
+  return blurs;
+}
 export async function readInstance(
   parent: any,
   layer: Layer,
   file: LinkedFile | undefined,
+  mask: FilterEffectsMask | undefined,
   d: Descriptor,
   addon: Addon,
   job: Job,
@@ -68,11 +207,19 @@ export async function readInstance(
   library: SmartLibrary,
 ): Promise<InstanceContent> {
   const placed = layer.placedLayer;
-  if (!placed || !file || d.smartObject?.linkMissing) throw Error("找不到智能对象源文件");
-  if (placed.filter?.enabled && placed.filter.list.some((f) => f.enabled))
-    throw Error("实例的智能滤镜组合需要 Photoshop 合成");
-  if (placed.warp?.style && placed.warp.style !== "none") throw Error("实例使用非投影网格变形");
-  if (placed.comp !== undefined && placed.comp !== -1) throw Error("实例选择了不同的图层复合");
+  if (!placed || !file || d.smartObject?.linkMissing)
+    throw Error("找不到智能对象源文件");
+  const blurs = filterRadii(
+    placed,
+    mask,
+    !!d.hasFilterMask,
+    parent.width,
+    parent.height,
+  );
+  if (placed.warp?.style && placed.warp.style !== "none")
+    throw Error("实例使用非投影网格变形");
+  if (placed.comp !== undefined && placed.comp !== -1)
+    throw Error("实例选择了不同的图层复合");
   const id = file.id,
     matrix = placement(
       placed.nonAffineTransform || placed.transform,
@@ -83,7 +230,7 @@ export async function readInstance(
   if (!source) {
     if (library.opening.has(id)) throw Error("检测到循环智能对象引用");
     library.opening.add(id);
-    let copy: any, entry: any;
+    let copy: any, entry: any, normalized: any;
     try {
       let bytes = file.data;
       if (placed.external) {
@@ -93,20 +240,53 @@ export async function readInstance(
         bytes = new Uint8Array(await local.read({ format: binary }));
       }
       if (!bytes?.length) throw Error("智能对象没有可读取的源数据");
+      if (
+        file.type?.trim().toLowerCase() === "svg" ||
+        /\.svg$/i.test(file.name)
+      ) {
+        if (!addon.supportsSVG(bytes.slice().buffer as ArrayBuffer))
+          throw Error("置入 SVG 含导入器无法独立表达的内容");
+        const width = placed.width!,
+          height = placed.height!;
+        const src =
+          "data:image/svg+xml;base64," +
+          require("../vendor/ag-psd.js").encodeBase64(bytes);
+        source = {
+          id,
+          width,
+          height,
+          elements: [
+            el("img", {
+              src,
+              style: `position:absolute;left:0;top:0;width:${width}px;height:${height}px;`,
+            }),
+          ],
+        };
+        library.sources.set(id, source);
+        return { kind: "instance", matrix, source, blurs };
+      }
       const ext = extension(bytes),
         folder = await storage.getTemporaryFolder();
       entry = await folder.createFile(
-        "pagx-object-" + Date.now() + "-" + Math.random().toString(36).slice(2) + "." + ext,
+        "pagx-object-" +
+          Date.now() +
+          "-" +
+          Math.random().toString(36).slice(2) +
+          "." +
+          ext,
       );
       await entry.write(bytes, { format: binary });
       copy = await ps.app.open(entry);
       await ctx.hostControl.registerAutoCloseDocument(copy.id);
+      normalized = await vectorColorCopy(copy, ctx);
+      const input = normalized || copy;
+      await activate(input.id);
       const doc = await readDocument(
-        copy,
+        input,
         addon,
         job,
         ctx,
-        ext === "psd" || ext === "psb" ? entry : undefined,
+        !normalized && (ext === "psd" || ext === "psb") ? entry : undefined,
         library,
       );
       if (doc.width !== placed.width || doc.height !== placed.height)
@@ -115,16 +295,40 @@ export async function readInstance(
         assets = new Map<string, Asset | null>();
       for (const raster of plan.rasters) {
         check(job, ctx);
-        assets.set(raster.id, await capture(copy, doc, raster, undefined, addon, ctx));
+        assets.set(
+          raster.id,
+          await capture(input, doc, raster, undefined, addon, ctx),
+        );
         if (raster.reason)
-          library.notes.push(layer.name + " / " + raster.name + " · " + raster.reason);
+          library.notes.push(
+            layer.name + " / " + raster.name + " · " + raster.reason,
+          );
       }
-      source = { id, width: doc.width, height: doc.height, elements: emitScene(plan, assets) };
+      source = {
+        id,
+        width: doc.width,
+        height: doc.height,
+        elements: emitScene(plan, assets),
+      };
+      const only = plan.nodes.length === 1 ? plan.nodes[0] : undefined;
+      if (
+        only?.kind === "raster" &&
+        only.read === "pixels" &&
+        only.opacity === 1 &&
+        source.elements.length === 1 &&
+        source.elements[0].tag === "img"
+      )
+        source.pixelSamples = new Map();
       library.sources.set(id, source);
     } finally {
       library.opening.delete(id);
       try {
-        if (copy && !ctx.isCancelled) await copy.closeWithoutSaving();
+        try {
+          if (normalized && !ctx.isCancelled)
+            await normalized.closeWithoutSaving();
+        } finally {
+          if (copy && !ctx.isCancelled) await copy.closeWithoutSaving();
+        }
       } finally {
         try {
           if (entry) await entry.delete();
@@ -134,5 +338,10 @@ export async function readInstance(
       }
     }
   }
-  return { kind: "instance", matrix, source };
+  return {
+    kind: "instance",
+    matrix,
+    source: sampledMaster(source, layer, matrix, addon),
+    blurs,
+  };
 }

@@ -101,7 +101,8 @@ def check_structure(scene, name):
     ids = [e.attrib["id"] for e in scene.iter() if "id" in e.attrib]
     if len(ids) != len(set(ids)):
         raise ValueError("duplicate PAGX id")
-    for tag, attr in (("ImagePattern", "image"), ("Path", "data"), ("GlyphRun", "font")):
+    for tag, attr in (("ImagePattern", "image"), ("Path", "data"), ("GlyphRun", "font"),
+                      ("Layer", "mask"), ("Layer", "composition")):
         for item in scene.iter(tag):
             value = item.get(attr, "")
             if value.startswith("@") and value[1:] not in ids:
@@ -174,6 +175,18 @@ def check_structure(scene, name):
         if (tags["Image"] != 1 or tags["ImagePattern"] != 1 or not tags["Ellipse"] or
                 tile.get("tileModeX") != "repeat" or tile.get("tileModeY") != "repeat"):
             raise ValueError("expected one embedded repeat cell and the source ellipse")
+    if name == "vector-adjustment":
+        adj = scene.find(".//Layer[@name='Invert 65']")
+        if (tags["Image"] or adj is None or adj.find("ColorMatrixFilter") is None or
+                adj.find(".//Ellipse") is None or adj.find(".//Layer[@name='Unaffected marker']") is not None):
+            raise ValueError("invert must apply to the editable ellipse alone")
+    if name in ("vector-object", "smart-blur"):
+        instances = [l.get("composition") for l in scene.iter("Layer") if l.get("composition")]
+        if (tags["Image"] or len(instances) != 2 or len(set(instances)) != 1 or
+                not tags["Ellipse"] or (name == "smart-blur" and tags["BlurFilter"] != 1)):
+            raise ValueError("expected two instances sharing an editable vector source")
+    if name == "smart-filter-mask" and (tags["Image"] != 1 or not tags["Ellipse"] or not tags["Composition"]):
+        raise ValueError("only the locally masked filter instance requires a Photoshop capture")
     if name == "smart-objects" and (tags["Composition"] < 2 or not any(l.get("composition") for l in scene.iter("Layer"))):
         raise ValueError("missing nested reusable smart object")
     if name == "linked-object":
@@ -246,6 +259,8 @@ def verify(args, folder):
             elif name == "gradient-models":
                 # The discontinuity at the conic seam can cross one output sample.
                 good = mae <= 0.75 and changed <= 0.1
+            elif name == "smart-blur":
+                good = mae <= 0.75 and changed <= 0.1 and peak <= 24
             elif name in ("masks", "vector-mask", "soft-shape"):
                 good = mae <= 1 and peak <= 16 and changed == 0
             elif name == "blend-modes":
@@ -254,7 +269,7 @@ def verify(args, folder):
                 good = mae <= 0.5 and changed <= 1
             elif name == "mixed-scene":
                 good = mae <= 2 and changed <= 3
-            elif name in ("paths", "fills", "compound-paths", "pattern-fill", "style-gallery", "clipping", "group-backdrop", "blend-if"):
+            elif name in ("paths", "fills", "compound-paths", "pattern-fill", "style-gallery", "vector-object", "vector-adjustment", "smart-filter-mask", "clipping", "group-backdrop", "blend-if"):
                 good = mae <= 0.5 and changed <= 2
             else:
                 good = peak <= 1

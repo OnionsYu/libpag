@@ -29,6 +29,7 @@ export const storage = uxp.storage.localFileSystem;
 
 export interface Addon {
   combinePaths(operands: string): string;
+  supportsSVG(bytes: ArrayBuffer): boolean;
   exportSubset(input: string, destination: string): string[];
   writeSubHTML(destination: string, html: string): void;
   pixelsToDataURI(data: ArrayBuffer, width: number, height: number, channels: number): string;
@@ -157,7 +158,7 @@ export async function readDocument(
   const gradients = new Map<string, ColorStop[]>();
   let metadata: ReturnType<typeof readMetadata> | undefined;
   function getMetadata() {
-    return (metadata ??= readMetadata(source, original));
+    return (metadata ??= readMetadata(source, ctx, original));
   }
   async function walk(layers: any): Promise<PsLayer[]> {
     const nodes: PsLayer[] = [];
@@ -284,6 +285,7 @@ export async function readDocument(
                   gradients.get(JSON.stringify([p.gradient, p.gradientsInterpolationMethod])),
               },
               layer.fillOpacity / 100,
+              meta.globalAngle,
             );
             if (styled) content = styled;
           }
@@ -313,6 +315,7 @@ export async function readDocument(
             source,
             sourceLayer,
             meta.files.get(sourceLayer.placedLayer.id),
+            meta.filterMasks.get(sourceLayer.placedLayer.placed || ""),
             d,
             addon,
             job,
@@ -323,12 +326,34 @@ export async function readDocument(
           check(job, ctx);
           content = { kind: "appearance", reason: String(error) };
         }
-      } else if (d.layerKind === 2) content = { kind: "adjustment" };
-      else if (layer.kind === "pixel" || layer.isBackgroundLayer) content = { kind: "pixels" };
+      } else if (d.layerKind === 2) {
+        content = { kind: "adjustment" };
+        if (
+          layer.kind === "inversion" &&
+          d.mode?._value === "normal" &&
+          !d.group &&
+          !d.hasFilterMask &&
+          !d.layerFXVisible &&
+          (!d.hasVectorMask || d.vectorMaskEnabled === false)
+        ) {
+          try {
+            const meta = (await getMetadata()).layers.get(layer.id);
+            const mask = meta?.mask;
+            // Photoshop creates an empty, opaque default user mask on new adjustments.
+            const unrestricted =
+              !d.hasUserMask ||
+              d.userMaskEnabled === false ||
+              (mask?.defaultColor === 255 && mask.top === mask.bottom && mask.left === mask.right);
+            content.invert = !!(unrestricted && meta?.adjustment?.type === "invert");
+          } catch {
+            check(job, ctx);
+          }
+        }
+      } else if (layer.kind === "pixel" || layer.isBackgroundLayer) content = { kind: "pixels" };
       else content = { kind: "appearance", reason: "保留 Photoshop 的 " + layer.kind + " 外观" };
       let masks;
       if (
-        (d.hasUserMask && d.userMaskEnabled !== false) ||
+        (d.hasUserMask && d.userMaskEnabled !== false && content.kind !== "adjustment") ||
         (d.hasVectorMask && d.vectorMaskEnabled !== false && content.kind !== "path")
       ) {
         try {
@@ -376,7 +401,7 @@ export async function readDocument(
           (!!d.layerFXVisible &&
             !!d.layerEffects &&
             !(content.kind === "path" && content.effects)) ||
-          !!d.hasFilterMask,
+          (!!d.hasFilterMask && content.kind !== "instance"),
         backdropDependent: advancedBlend(d) || ranges,
         content,
       });

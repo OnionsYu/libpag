@@ -16,6 +16,7 @@ shutil.copytree(root / "dist", target, dirs_exist_ok=True,
                 ignore=shutil.ignore_patterns(".uxprc", ".DS_Store"))
 shutil.copy2(args.fixture, target / "test-fixture.psd")
 shutil.copy2(root / "test/host.js", target / "test-runner.js")
+shutil.copy2(root / "test/fixtures/reference.js", target / "reference.js")
 manifest = json.loads((target / "manifest.json").read_text())
 manifest.update(id="org.libpag.photoshop.exporttest", name="PAGX Export Integration Test",
                 main="test-runner.js", entrypoints=[dict(type="command", id="check", label="Verify PAGX export")])

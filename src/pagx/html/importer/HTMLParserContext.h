@@ -356,6 +356,7 @@ class HTMLParserContext {
   };
   std::vector<PendingImageLayout> _pendingImageLayouts;
   std::unordered_map<std::string, HTMLImageIntrinsicSize> _imageIntrinsicSizes;
+  std::unordered_map<std::string, Composition*> _compositionSources;
 
   // Inline-SVG shape descendants (`<path>`, `<rect>`, …) that declare a CSS animation. The wrapping
   // `<svg>` is serialised into a single import directive that is expanded (resolved) only after the

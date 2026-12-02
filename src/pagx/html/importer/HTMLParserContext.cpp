@@ -386,35 +386,6 @@ std::shared_ptr<PAGXDocument> HTMLParserContext::parse(const uint8_t* data, size
   return parseDOM(dom);
 }
 
-// Instances carry ordinary child content for browser playback. Coalesce only explicitly shared
-// sources, keeping every instance's transform, blend, mask and effects on the owning Layer.
-static void ResolveCompositionLayers(PAGXDocument* document, HTMLIdAllocator* ids, Layer* layer,
-                                    std::unordered_map<std::string, Composition*>& sources,
-                                    std::unordered_set<std::string>& active) {
-  auto attr = layer->customData.find("pagx-composition");
-  std::string key = attr == layer->customData.end() ? "" : attr->second;
-  if (!key.empty() && layer->width > 0 && layer->height > 0 && layer->contents.empty() &&
-      active.insert(key).second) {
-    auto found = sources.find(key);
-    if (found == sources.end()) {
-      auto composition = document->makeNode<Composition>(ids->generateUnique("composition"));
-      composition->width = layer->width;
-      composition->height = layer->height;
-      composition->layers = std::move(layer->children);
-      layer->composition = composition;
-      sources.emplace(key, composition);
-      for (auto* child : composition->layers) ResolveCompositionLayers(document, ids, child, sources, active);
-    } else if (found->second->width == layer->width && found->second->height == layer->height) {
-      layer->children.clear();
-      layer->composition = found->second;
-    }
-    layer->customData.erase("pagx-composition");
-    active.erase(key);
-    return;
-  }
-  for (auto* child : layer->children) ResolveCompositionLayers(document, ids, child, sources, active);
-}
-
 std::shared_ptr<PAGXDocument> HTMLParserContext::parseDOM(const std::shared_ptr<XMLDOM>& dom) {
   auto root = dom->getRootNode();
   if (!root) {
@@ -572,9 +543,6 @@ std::shared_ptr<PAGXDocument> HTMLParserContext::parseDOM(const std::shared_ptr<
   buildAnimationStateMachine();
   suppressBackdropBlurUnderOpacityFade();
   flushFontFallbacksToDocument();
-  std::unordered_map<std::string, Composition*> compositions;
-  std::unordered_set<std::string> active;
-  for (auto* layer : _document->layers) ResolveCompositionLayers(_document.get(), _idAllocator.get(), layer, compositions, active);
   return _document;
 }
 
@@ -1247,7 +1215,22 @@ Layer* HTMLParserContext::convertContainer(const std::shared_ptr<DOMNode>& eleme
 
   HTMLInheritedStyle childInherited = inherited;
   forwardParentCamera(box, childInherited);
-  auto child = element->getFirstChild();
+  // An explicitly shared, fixed-size source has one child tree. Skip duplicate DOM children
+  // before allocating their nodes, import directives or animation targets. A null entry marks
+  // an in-progress source and prevents recursive references.
+  auto key = element->findAttribute("data-pagx-composition");
+  bool definesSource = false;
+  if (key && !key->empty() && !hasBgVisuals && !box.displayFlex && !box.paddingSet &&
+      layer->width > 0 && layer->height > 0) {
+    auto [it, inserted] = _compositionSources.emplace(*key, nullptr);
+    definesSource = inserted;
+    auto* source = it->second;
+    if (source && source->width == layer->width && source->height == layer->height) {
+      layer->composition = source;
+    }
+    layer->customData.erase("pagx-composition");
+  }
+  auto child = layer->composition ? nullptr : element->getFirstChild();
   while (child) {
     if (child->type == DOMNodeType::Element) {
       auto* childLayer = convertElement(child, childInherited, depth + 1);
@@ -1267,6 +1250,14 @@ Layer* HTMLParserContext::convertContainer(const std::shared_ptr<DOMNode>& eleme
       }
     }
     child = child->getNextSibling();
+  }
+  if (definesSource) {
+    auto* source = _document->makeNode<Composition>(_idAllocator->generateUnique("composition"));
+    source->width = layer->width;
+    source->height = layer->height;
+    source->layers = std::move(layer->children);
+    layer->composition = source;
+    _compositionSources[*key] = source;
   }
   // Rebuild any CSS mask / clip-path into a PAGX mask layer on the masked content layer. Runs
   // after children are attached so the mask layer is appended last; it shares `layer`'s local

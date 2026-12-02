@@ -4,28 +4,7 @@ const { app, core, imaging, action, constants } = require("photoshop");
 const { exportDocument, currentSource } = require("./plugin/export.js");
 const fs = storage.localFileSystem;
 const modal = (fn) => core.executeAsModal(fn, { commandName: "PAGX 导出回归" });
-async function reference(doc, dest, native) {
-  const { imageData } = await imaging.getPixels({
-    documentID: doc.id,
-    sourceBounds: { left: 0, top: 0, right: doc.width, bottom: doc.height },
-    colorSpace: "RGB",
-    colorProfile: "sRGB IEC61966-2.1",
-    componentSize: 8,
-    applyAlpha: false,
-  });
-  try {
-    const data = await imageData.getData({ chunky: true });
-    native.savePixels(
-      dest.nativePath,
-      data.buffer,
-      imageData.width,
-      imageData.height,
-      imageData.components,
-    );
-  } finally {
-    imageData.dispose();
-  }
-}
+const { reference } = require("./reference.js");
 async function colorLayer(doc, name, color, left, top) {
   const layer = await doc.createPixelLayer({ name });
   const bytes = new Uint8Array(40 * 24 * 4);
@@ -205,12 +184,15 @@ async function run() {
       }
       if (owned.artboards.length !== 2) throw Error("Expected two Photoshop artboards");
     });
+    const artboardCanvas = [owned.width, owned.height];
+    await modal(async () => reference(owned, await file("artboards-reference.png"), addon));
     state.cases.artboards = await exportDocument(
       currentSource(),
       await file("artboards.pagx"),
       job,
     );
-    await modal(async () => reference(owned, await file("artboards-reference.png"), addon));
+    if (owned.width !== artboardCanvas[0] || owned.height !== artboardCanvas[1])
+      throw Error("Export changed the unsaved artboard canvas dimensions");
     await modal(async () => {
       await owned.closeWithoutSaving();
       owned = undefined;

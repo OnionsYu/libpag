@@ -40,6 +40,7 @@ export type Node =
       opacity: number;
       isolated: boolean;
       background?: string;
+      invert?: number;
     });
 export interface Plan {
   nodes: Node[];
@@ -60,11 +61,13 @@ function needsBackdrop(layer: PsLayer): boolean {
       (!blendModes[layer.blend] || layer.fillOpacity !== 1))
   )
     return true;
-  if (layer.content.kind === "adjustment") return !layer.clipped;
+  if (layer.content.kind === "adjustment") return !layer.clipped && !layer.content.invert;
   return (
     layer.content.kind === "group" &&
     layer.blend === "passThrough" &&
-    layer.content.children.some((c) => c.visible && needsBackdrop(c))
+    layer.content.children.some(
+      (c) => c.visible && (needsBackdrop(c) || (c.content.kind === "adjustment" && !c.clipped)),
+    )
   );
 }
 
@@ -90,9 +93,10 @@ export function planDocument(doc: PsDocument): Plan {
     const needsMask =
       !layer.masks && (layer.userMask || (layer.vectorMask && content.kind !== "path"));
     let reason: string | undefined;
-    if (needsMask || layer.effects || (layer.fillOpacity !== 1 && content.kind === "group"))
-      reason = "图层蒙版、样式或填充不透明度";
-    else if (content.kind === "appearance") reason = content.reason;
+    if (content.kind === "appearance") reason = content.reason;
+    else if (needsMask) reason = "图层蒙版的源数据无法独立读取";
+    else if (layer.effects) reason = "图层样式或滤镜需要 Photoshop 合成";
+    else if (layer.fillOpacity !== 1 && content.kind === "group") reason = "组填充不透明度";
     if (reason) return raster(id, name, layer.bounds, [layer.id], "isolated", reason);
     if (content.kind === "group") {
       const children = stack(content.children, bounds);
@@ -204,6 +208,21 @@ export function planDocument(doc: PsDocument): Plan {
             "剪贴链与基底共同合成",
           ),
         );
+      } else if (chain[0].content.kind === "adjustment" && chain[0].content.invert) {
+        const layer = chain[0];
+        if (nodes.length) {
+          const children = nodes.splice(0);
+          nodes.push({
+            kind: "group",
+            id: "ps-" + layer.id,
+            name: layer.name,
+            bounds: scope,
+            children,
+            opacity: 1,
+            isolated: true,
+            invert: layer.opacity * layer.fillOpacity,
+          });
+        }
       } else {
         const node = single(chain[0]);
         if (node) nodes.push(node);

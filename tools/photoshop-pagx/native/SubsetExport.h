@@ -25,6 +25,7 @@
 
 namespace ps_export {
 
+bool SupportsSVG(const uint8_t* bytes, size_t size);
 std::string CombinePaths(const std::string& operands);
 
 // The input XHTML and its assets/ directory belong to a single export job.

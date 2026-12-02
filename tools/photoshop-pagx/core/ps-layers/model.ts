@@ -99,6 +99,7 @@ export interface ImageContent {
 }
 export interface InstanceContent {
   kind: "instance";
+  blurs?: number[];
   matrix: number[];
   source: {
     id: string;
@@ -114,7 +115,7 @@ export type Content =
   | PathContent
   | { kind: "group"; children: PsLayer[]; artboard?: { background: string } }
   | { kind: "pixels" }
-  | { kind: "adjustment" }
+  | { kind: "adjustment"; invert?: boolean }
   | { kind: "appearance"; reason: string };
 
 export interface PsLayer {
