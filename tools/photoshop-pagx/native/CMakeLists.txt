@@ -18,5 +18,7 @@ set_target_properties(photoshop-pagx-addon PROPERTIES PREFIX "" OUTPUT_NAME "pag
                       SUFFIX ".uxpaddon")
 
 # Runs exactly the conversion used by the native addon without requiring a Photoshop instance.
-add_executable(photoshop-pagx-check EXCLUDE_FROM_ALL Check.cpp)
+add_executable(photoshop-pagx-check EXCLUDE_FROM_ALL Check.cpp ../test/native_core.cpp)
+target_include_directories(photoshop-pagx-check PRIVATE "${PROJECT_SOURCE_DIR}/src"
+                           "${TGFX_DIR}/include")
 target_link_libraries(photoshop-pagx-check PRIVATE photoshop-pagx-core)

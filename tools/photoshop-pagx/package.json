@@ -5,10 +5,14 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "npm run build && jest",
+    "test:coverage": "tsc -p tsconfig.json --sourceMap --inlineSources && jest --runInBand --coverage",
     "build:vendor": "esbuild vendor/psd.cjs --bundle --platform=browser --format=cjs --target=es2020 --minify --outfile=dist/vendor/ag-psd.js"
   },
   "jest": {
-    "testMatch": ["<rootDir>/test/*.test.cjs"]
+    "testMatch": ["<rootDir>/test/*.test.cjs"],
+    "collectCoverageFrom": ["dist/{core,plugin}/**/*.js", "main.js", "vendor/psd.cjs"],
+    "coverageDirectory": "<rootDir>/coverage/jest",
+    "coverageReporters": ["text-summary", "html", "json-summary", "lcovonly"]
   },
   "devDependencies": {
     "esbuild": "0.25.12",

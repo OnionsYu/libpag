@@ -99,11 +99,12 @@ PSD、PSB 及可独立解析的静态 SVG 智能对象可作为共享的 `Compos
 
 ```sh
 npm test --prefix tools/photoshop-pagx
+npm run test:coverage --prefix tools/photoshop-pagx
 python3 tools/photoshop-pagx/test/native_export.py \
   tools/photoshop-pagx/build/tools/photoshop-pagx/native/photoshop-pagx-check
 ```
 
-第一条先编译 TypeScript，再用 Jest 验证图层模型、剪贴依赖、画板、坐标和序列化。第二条使用与插件相同的原生实现，检查文本、路径、嵌入素材、同名图层及写入失败后保留旧文件的行为。若构建时指定了 `--build-dir`，将第二条命令的可执行文件路径改为对应目录。
+Jest 测试覆盖转换逻辑，并通过模拟 Photoshop 和 UXP 接口验证插件的读取、导出、取消和清理行为。`test:coverage` 将逐行报告写入 `coverage/jest/index.html`，包括未执行的模块。Python 测试使用与插件相同的原生导出实现，验证文本、路径、嵌入素材、像素和写入失败后的文件状态。若构建时指定了 `--build-dir`，将测试程序路径改为对应目录。
 
 宿主回归使用独立开发插件 ID。将 Photoshop 安装目录中的 Adobe `all-layer-types.psd` 提供给准备脚本，并选择空测试目录。测试载入后会自动运行，创建的副本和文档由测试负责清理。
 

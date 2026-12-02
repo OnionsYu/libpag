@@ -19,12 +19,19 @@
 #include <iostream>
 #include "SubsetExport.h"
 
+void CheckNativeCore(const std::string& directory);
+
 int main(int argc, char** argv) {
   if (argc != 3) {
-    std::cerr << "Usage: photoshop-pagx-check scene.subset.html output.pagx\n";
+    std::cerr << "Usage: photoshop-pagx-check scene.subset.html output.pagx\n"
+                 "       photoshop-pagx-check --check-core test-directory\n";
     return 2;
   }
   try {
+    if (std::string(argv[1]) == "--check-core") {
+      CheckNativeCore(argv[2]);
+      return 0;
+    }
     for (const auto& warning : ps_export::ExportSubset(argv[1], argv[2])) {
       std::cerr << warning << "\n";
     }
