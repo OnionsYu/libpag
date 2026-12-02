@@ -99,8 +99,18 @@ export async function readMetadata(doc: any, ctx: any, original?: any) {
           throw Error("临时文档的画板变换不一致");
         origin = { x, y };
       }
-      if (origin && (origin.x || origin.y))
+      if (origin && (origin.x || origin.y)) {
         for (const layer of layers.values()) translateMetadata(layer, origin.x, origin.y);
+        for (const mask of psd.filterEffectsMasks || []) {
+          for (const box of [mask, mask.extra]) {
+            if (!box) continue;
+            box.left += origin.x;
+            box.right += origin.x;
+            box.top += origin.y;
+            box.bottom += origin.y;
+          }
+        }
+      }
     }
     const patterns = new Map<string, PatternInfo>((psd.patterns || []).map((p) => [p.id, p]));
     let editors;

@@ -22,6 +22,9 @@
 | 画板与编辑状态 | [artboards](psd/artboards.psd)、[channels-comps](psd/channels-comps.psd) | 双画板异尺寸、错位和越界子层，白色及透明背景共存。另一份保存了额外 Alpha 通道和两份图层复合，导出依据保存时的可见状态。 |
 | 色彩配置与颜色模式 | [adobe-rgb](psd/adobe-rgb.psd)、[untagged](psd/untagged.psd)、[gray](psd/gray.psd)、[cmyk](psd/cmyk.psd)、[lab](psd/lab.psd)、[indexed](psd/indexed.psd)、[bitmap](psd/bitmap.psd) | 共享色带和透明色块，分别考察不同 RGB 配置、无 ICC、灰度、CMYK、Lab、32 色索引和 1 位黑白。比较输出的 sRGB 颜色与 Alpha。 |
 | 高位深 | [rgb16](psd/rgb16.psd)、[rgb16-opaque](psd/rgb16-opaque.psd)、[rgb32](psd/rgb32.psd) | 透明与拼合的 16 位稿形成对照，含直接写入的 16 位样值。32 位稿具有浮点色带和超过 1.0 的高光，单独记录向 8 位输出的结果。 |
+| 渐变、软形状与色彩管理 | [gradient-models](psd/gradient-models.psd)、[soft-shape](psd/soft-shape.psd)、[vector-profile](psd/vector-profile.psd) | 角度、菱形和镜像渐变保留色标。羽化椭圆保留独立蒙版。Adobe RGB 稿中的椭圆和文字经过颜色转换后仍可编辑。 |
+| 置入矢量源 | [vector-object](psd/vector-object.psd)、[vector-symbol](psd/vector-symbol.psd) | 两个实例引用同一份嵌入 SVG。另一份 SVG 用类选择器给符号内的椭圆着色。检查共享源、几何和填色。 |
+| 实例滤镜与调整 | [smart-blur](psd/smart-blur.psd)、[smart-filter-mask](psd/smart-filter-mask.psd)、[smart-filter-gray](psd/smart-filter-gray.psd)、[vector-adjustment](psd/vector-adjustment.psd) | 核对高斯模糊与原实例的层级、黑白蒙版和带羽化的灰阶蒙版在半透明边缘的混合，以及反相调整的强度与作用域。 |
 
 ## 判定方式
 
@@ -29,33 +32,33 @@
 2. **建立独立参考。** 参考图取自重开的 PSD。普通 sRGB 原稿和 1 位黑白原稿由 Photoshop 直接另存 PNG。画板及非 sRGB 的 8 位合成按文档坐标读出 sRGB 像素。高位深和索引稿使用临时合成副本转换为 8 位 sRGB，再保存 PNG。HDR 的参考记录本机 Photoshop 的 8 位转换外观。回归时先核对新读出的参考和随库冻结的参考，再评价导出器。[Adobe 文档保存 API](https://developer.adobe.com/photoshop/uxp/2022/ps-reference/classes/document) · [Imaging API](https://developer.adobe.com/photoshop/uxp/2022/ps-reference/media/imaging)
 3. **检查 PAGX 结构。** 实际调用插件的「选择 PSD」入口共用的导出函数，经过图层读取、合成规划、subHTML 和原生 HTMLImporter。检查所有图片内嵌、文字与字形、路径和描边、组层级、隐藏基底、画板裁切以及组合稿中独立保留的内容。[插件映射](../../README.md) · [HTML importer](../../../../src/pagx/html/importer)
 4. **比较播放结果。** 以 1× 调用 `pagx render`，整幅画布比较四通道的预乘 RGBA。完全透明像素里的 RGB 不参与误差。纯栅格样本允许每通道最多 1 级量化误差。含简单矢量的样本要求最大单通道平均绝对误差 ≤ 0.5，且通道差超过 16 的像素占可见区域 ≤ 2%。文字另查墨迹包围盒、覆盖量和双向 2 像素邻域。这些门槛针对本套固定画布和字号，完整比较规则见 [verify.py](verify.py)。
+5. **复验公开导入入口。** 每份原稿同时生成独立 subHTML。调用 `pagx import --html-no-snapshot --images embed`，遇到文字时再嵌入字形。检查重导入的节点、引用及字串，并在 1×、4× 与直接导出的 PAGX 比较。复合路径另用 Photoshop 放大分层稿后生成的独立 4× 参考，检查孔洞和交叠边缘。
 
 ## 本机实测
 
-2026-12-02 在 macOS Apple Silicon、Photoshop 27.4.0、导出插件 0.2.0、PAGX CLI 0.4.47 上复测。交付文件复制到新目录后，38 份 PSD 全部重开，38 张 Photoshop 参考图与冻结基准的预乘像素一致。35 份成功生成 PAGX，其中 32 份通过结构和回渲验收。两个外链实例均解析到新目录随附的素材。数字按测试文件计数。[逐例结果](results.txt)
+2026-12-02 在 Apple M4 Pro、Photoshop 27.4.0、导出插件 0.2.0 和 PAGX CLI 0.4.47 上实测。基线 `977055770` 的 38 份原稿中，35 份生成 PAGX，32 份通过原有验收。修复后，原有 38 份和新增 9 份均通过结构、Photoshop 参考图与 subHTML 重导入验收。1× 结果记录最大单通道平均绝对误差（MAE）、峰值和可见区域变化比例。[逐例结果](results.txt)
 
-| 未通过的样本 | 实际表现 |
+| 样本 | 结果 |
 | --- | --- |
-| [blend-if](psd/blend-if.psd) | 导出了 PAGX。分离滑块区域显示了错误的底色和覆盖色，通道差超过 16 的像素占可见区域 26.65%，最大单通道平均绝对误差为 11.162。 |
-| [typography](psd/typography.psd) | 样式段和换行进入了 PAGX。段落文字的上边缘与行内位置偏移，最大单通道平均绝对误差为 6.665，超出文字判据。 |
-| [international-type](psd/international-type.psd) | 中文与组合重音仍在，第二行 `&` 两侧的两个空格分别被收成一个。字符串断言能单独检出此差异。 |
-| [rgb16](psd/rgb16.psd)、[rgb32](psd/rgb32.psd) | 含透明度的高位深稿在导出阶段返回 Photoshop 错误 -1。使用相同内容的 16 位拼合对照稿成功导出，回渲与参考逐像素一致。 |
-| [bitmap](psd/bitmap.psd) | Photoshop 可以打开并另存 PNG。导出器请求像素时，宿主明确返回 getPixels 不支持 bitmap 源色彩空间。 |
+| Blend If、位图、透明 16/32 位 | 与 Photoshop 参考逐像素一致。Blend If 上方的独立标记保持矢量。 |
+| 段落与国际文字 | 段落 MAE 从 6.665 降至 2.748。中英文、组合重音、XML 特殊字符和连续空格通过字符串检查，字形边缘另查位置和覆盖量。 |
+| 置入 SVG 与智能滤镜 | 共享 SVG 的两个实例只包含一份矢量源。普通高斯、黑白蒙版高斯、灰阶蒙版高斯的 MAE 分别为 0.436、0.281、0.229。 |
+| 图层样式与软蒙版 | 三组不同填充不透明度的矢量阴影和描边 MAE 为 0.722。软矢量形状蒙版的最大单通道差为 6。 |
 
 ## 复跑及再生成
 
 原稿可直接用于插件面板的「选择 PSD 并导出」。要批量复跑，先按[插件构建说明](../../README.md)准备 `dist`，再从仓库根目录运行以下命令。测试插件使用独立 ID，每次在自己的 `PluginData` 下创建一个新的 `run-*` 目录。`report.json` 记录 Photoshop 版本、逐例结果和原活动文档是否恢复。
 
 ```sh
-python3 tools/photoshop-pagx/test/fixtures/prepare.py /absolute/path/to/empty-stage
+python3 tools/photoshop-pagx/test/fixtures/prepare.py /absolute/path/to/empty-stage --roundtrip
 uxp plugin load --apps PS --manifest /absolute/path/to/empty-stage/manifest.json
-python3 tools/photoshop-pagx/test/fixtures/verify.py /absolute/path/to/PluginData/run-id --pagx pagx
+python3 tools/photoshop-pagx/test/fixtures/verify.py /absolute/path/to/PluginData/run-id --roundtrip --pagx pagx
 ```
 
-校验脚本使用 Python 3、Pillow 和带渲染功能的 PAGX CLI。添加 `--render-dir /path/to/rendered` 可保留 PAGX 回渲 PNG。准备脚本和校验脚本都接受重复的 `--case`，例如 `--case paths --case clipping`。再生成时给准备脚本加 `--generate`，新的 PSD 和参考图写入该次运行的 `psd/`、`reference/`。用于回归的基准由人工核对后更新。Photoshop 自行分配图层 ID 和文档元数据，再生成以图层语义和外观为准。
+校验脚本使用 Python 3、Pillow 和带渲染功能的 PAGX CLI。添加 `--render-dir /path/to/rendered` 可保留 PAGX 回渲 PNG。两个脚本都接受重复的 `--case`。要另行采集 Photoshop 4× 复合路径原图，准备时加 `--case compound-paths --reference-scale 4`，校验时加 `--case compound-paths`，两处均保留 `--roundtrip`。再生成时给准备脚本加 `--generate`，新的 PSD 和参考图写入该次运行的 `psd/`、`reference/`。用于回归的基准由人工核对后更新。
 
 ## 扩展顺序
 
 - 新增能力时，从能单独触发它的一份原稿开始，再添加一个会改变合成范围的组合。例如给调整层加剪贴、置入穿透组或增加其上方的独立文字，用同一个色带确认影响范围。
-- 后续高优先级场景包括路径文字及复杂文字整形、丢失外链、透视或网格变形、滤镜蒙版和多实例样式。对视频、时间轴、生成式变体分别约定要导出哪一帧或哪个状态，再采集参考图。
+- 后续可扩充路径文字、复杂文字整形、丢失外链、投影极限、网格变形和多实例样式。视频、时间轴及生成式变体需要约定导出帧或状态。
 - PSB 超大画布、损坏文件、压缩编码差异适合单设文件兼容性测试。取消、未保存修改和写入失败已有宿主或原生集成用例。源文件分类及验收维度见 [PSD 图层规范 §4.8](../../../../spec/psd_layer_spec.zh_CN.md)、[Photoshop 原子能力](../../../../docs/Photoshop-2026-图像与矢量原子能力.md)和[开发指南 §18](../../../../docs/Photoshop-2026-插件开发指南.md)。

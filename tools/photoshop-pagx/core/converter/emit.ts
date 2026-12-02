@@ -30,6 +30,26 @@ export function emitScene(plan: Plan, assets: Assets): Element[] {
     const masks = node.masks || [];
     if (filter) {
       const sole = !masks.length;
+      const pair = node.kind === "instance" && node.content.filterMasks;
+      const local = geometry(box, box.left, box.top);
+      if (pair) {
+        const unfiltered = emitContent(
+          { ...node, id: node.id + "-original", blendMode: undefined, opacity: 1 },
+          box.left,
+          box.top,
+        );
+        delete unfiltered[0].attributes.name;
+        // A filter mask interpolates premultiplied colors AND alpha. Complementary
+        // coverage followed by addition handles translucent pixels and soft mask edges.
+        result = [
+          el("div", { style: local + maskStyle(pair.original, box) }, unfiltered),
+          el(
+            "div",
+            { style: local + maskStyle(pair.filtered, box) + "mix-blend-mode:plus-lighter;" },
+            [el("div", { style: local + `filter:${filter};` }, result)],
+          ),
+        ];
+      }
       result = [
         el(
           "div",
@@ -37,7 +57,7 @@ export function emitScene(plan: Plan, assets: Assets): Element[] {
             ...(sole ? { id: node.id, name: node.name } : {}),
             style:
               geometry(box, sole ? x : box.left, sole ? y : box.top) +
-              `filter:${filter};` +
+              (pair ? "isolation:isolate;" : `filter:${filter};`) +
               (sole ? compositing(node) : ""),
           },
           result,

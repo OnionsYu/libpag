@@ -26,6 +26,10 @@
 
 namespace pagx {
 
+// Appends class rules and returns whether every nonempty selector was a simple class selector.
+bool ParseSvgClassRules(const std::string& css,
+                        std::unordered_map<std::string, std::string>* rules);
+
 /**
  * Collects the class rules declared by the <style> elements of an SVG document rooted at svgRoot:
  * direct <style> children of the root and direct <style> children of its root-level <defs>, in

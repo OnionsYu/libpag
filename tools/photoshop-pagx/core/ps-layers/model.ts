@@ -100,6 +100,7 @@ export interface ImageContent {
 export interface InstanceContent {
   kind: "instance";
   blurs?: number[];
+  filterMasks?: { original: LayerMask; filtered: LayerMask };
   matrix: number[];
   source: {
     id: string;

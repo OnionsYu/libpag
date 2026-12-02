@@ -42,6 +42,15 @@ async function run() {
   try {
     await save();
     const addon = await require("pagx-export.uxpaddon");
+    const supports = (body) => addon.supportsSVG(Uint8Array.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">' + body + '</svg>',
+      ch => ch.charCodeAt(0)).buffer);
+    const rect = '<rect class="paint" width="10" height="10"/>';
+    if (!supports('<style>.paint {fill:red}</style>' + rect) ||
+        supports('<style>rect:hover {fill:red}</style>' + rect) ||
+        supports('<style>.paint {fill:url(other.svg#paint)}</style>' + rect) ||
+        supports('<image href="other.png"/>') || supports('<foreignObject/>'))
+      throw Error("置入 SVG 的静态支持判定错误");
     async function subHTML(source, name) {
       const html = await file(name + ".subset.html");
       const result = await exportDocument(source, html, job, "subhtml");

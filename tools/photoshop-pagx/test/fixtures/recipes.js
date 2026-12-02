@@ -194,6 +194,20 @@ const recipes = {
       await twin.translate(43,35);
     } finally {await svg.delete();}
   },
+  async "vector-symbol"(doc) {
+    const temp = await storage.localFileSystem.getTemporaryFolder();
+    const svg = await temp.createFile("pagx-symbol-" + Date.now() + ".svg");
+    try {
+      await svg.write(`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="100" height="60" viewBox="0 0 100 60">
+        <metadata><producer xmlns="urn:design">vector fixture</producer></metadata>
+        <defs><style>.paint, .other { fill: #c69871; }</style>
+          <symbol id="badge" viewBox="0 0 100 60"><ellipse class="paint" cx="45" cy="30" rx="29" ry="20"/></symbol>
+        </defs><rect width="100" height="60" fill="#41677f"/><use xlink:href="#badge" width="100" height="60"/>
+      </svg>`);
+      await play({_obj:"placeEvent",null:{_path:storage.localFileSystem.createSessionToken(svg),_kind:"local"},linked:false});
+      doc.activeLayers[0].name = "Styled symbol";
+    } finally { await svg.delete(); }
+  },
   async "smart-blur"(doc) {
     await shape(doc,"Filter source",rect(27,27,138,113,"ellipse"),solid(201,89,65));
     await play({_obj:"newPlacedLayer"});
@@ -211,6 +225,17 @@ const recipes = {
     await play({_obj:"select", _target:[{_ref:"channel",_enum:"channel",_value:"filterMask"},...target(layer)]});
     await doc.selection.selectRectangle({left:0,top:0,right:169,bottom:doc.height});
     await play({_obj:"fill",using:en("fillContents","color"),color:rgb(0,0,0),opacity:pct(100),mode:en("blendMode","normal")});
+    await doc.selection.deselect();
+    await play({_obj:"select",_target:[{_ref:"channel",_enum:"channel",_value:"RGB"}]});
+  },
+  async "smart-filter-gray"(doc) {
+    await recipes["smart-blur"](doc);
+    const layer = doc.activeLayers[0];
+    layer.opacity = 64;
+    await play({_obj:"select", _target:[{_ref:"channel",_enum:"channel",_value:"filterMask"},...target(layer)]});
+    await doc.selection.selectRectangle({left:0,top:0,right:170,bottom:doc.height});
+    await doc.selection.feather(8);
+    await play({_obj:"fill",using:en("fillContents","color"),color:rgb(96,96,96),opacity:pct(100),mode:en("blendMode","normal")});
     await doc.selection.deselect();
     await play({_obj:"select",_target:[{_ref:"channel",_enum:"channel",_value:"RGB"}]});
   },

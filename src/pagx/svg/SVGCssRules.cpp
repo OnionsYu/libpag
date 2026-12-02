@@ -35,8 +35,9 @@ static void AppendDeclarations(std::string* target, const std::string& declarati
 // Parses the text content of a <style> element into class rules: .name { property: value; }.
 // Comma-separated selector groups register every class they contain. Later rules for the same
 // class append their declarations with ";" so they win over earlier ones.
-static void ParseStyleRuleText(const std::string& cssContent,
-                               std::unordered_map<std::string, std::string>* rules) {
+bool ParseSvgClassRules(const std::string& cssContent,
+                        std::unordered_map<std::string, std::string>* rules) {
+  bool complete = true;
   size_t pos = 0;
   while (pos < cssContent.size()) {
     // Skip whitespace.
@@ -57,7 +58,7 @@ static void ParseStyleRuleText(const std::string& cssContent,
     // Find the opening brace for this rule.
     size_t bracePos = cssContent.find('{', pos);
     if (bracePos == std::string::npos) {
-      break;
+      return false;
     }
 
     // Extract the selector string before the brace.
@@ -66,7 +67,7 @@ static void ParseStyleRuleText(const std::string& cssContent,
     // Find the closing brace.
     size_t closeBracePos = cssContent.find('}', bracePos);
     if (closeBracePos == std::string::npos) {
-      break;
+      return false;
     }
 
     // Extract the style content between braces.
@@ -110,6 +111,12 @@ static void ParseStyleRuleText(const std::string& cssContent,
           if (!className.empty()) {
             AppendDeclarations(&(*rules)[className], styleContent);
           }
+          for (unsigned char c : className) {
+            if (c < 128 && !std::isalnum(c) && c != '-' && c != '_') complete = false;
+          }
+          if (className.empty()) complete = false;
+        } else {
+          complete = false;
         }
 
         selPos = (commaPos == std::string::npos) ? selectorStr.size() : commaPos + 1;
@@ -118,6 +125,7 @@ static void ParseStyleRuleText(const std::string& cssContent,
 
     pos = closeBracePos + 1;
   }
+  return complete;
 }
 
 void CollectSvgClassRules(const std::shared_ptr<DOMNode>& svgRoot,
@@ -130,7 +138,7 @@ void CollectSvgClassRules(const std::shared_ptr<DOMNode>& svgRoot,
       auto textNode = child->getFirstChild();
       if (textNode != nullptr && textNode->type == DOMNodeType::Text) {
         // The text content is stored in the node's name for text nodes.
-        ParseStyleRuleText(textNode->name, rules);
+        ParseSvgClassRules(textNode->name, rules);
       }
     } else if (child->name == "defs") {
       for (auto defsChild = child->getFirstChild(); defsChild;
@@ -138,7 +146,7 @@ void CollectSvgClassRules(const std::shared_ptr<DOMNode>& svgRoot,
         if (defsChild->name == "style") {
           auto textNode = defsChild->getFirstChild();
           if (textNode != nullptr && textNode->type == DOMNodeType::Text) {
-            ParseStyleRuleText(textNode->name, rules);
+            ParseSvgClassRules(textNode->name, rules);
           }
         }
       }

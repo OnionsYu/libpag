@@ -33,6 +33,7 @@
 #include "pagx/PAGXExporter.h"
 #include "pagx/SVGImporter.h"
 #include "pagx/nodes/Composition.h"
+#include "pagx/svg/SVGCssRules.h"
 #include "pagx/svg/SVGPathParser.h"
 #include "pagx/utils/ImageFormatUtils.h"
 #include "pagx/utils/ImageMime.h"
@@ -45,6 +46,14 @@
 namespace ps_export {
 namespace fs = std::filesystem;
 
+static bool HasExternalPaintURL(const std::string& value) {
+  for (size_t pos = value.find("url("); pos != std::string::npos; pos = value.find("url(", pos)) {
+    pos = value.find_first_not_of(" \t\r\n\"'", pos + 4);
+    if (pos == std::string::npos || value[pos] != '#') return true;
+  }
+  return false;
+}
+
 // PSD smart objects may carry Illustrator, PDF, or SVG source. Accept self-contained static
 // SVG features which the vector importer understands before committing to an editable master.
 bool SupportsSVG(const uint8_t* bytes, size_t size) {
@@ -56,14 +65,35 @@ bool SupportsSVG(const uint8_t* bytes, size_t size) {
       "rect",    "ellipse", "circle",   "line",           "polyline",
       "polygon", "path",    "use",      "linearGradient", "radialGradient",
       "stop",    "pattern", "image",    "clipPath",       "mask",
-      "text",    "tspan",   "textPath", "marker"};
+      "text",    "tspan",   "textPath", "marker",         "symbol",
+      "style"};
+  // The native SVG cascade reads class declarations directly under the root and its defs.
+  std::unordered_set<const pagx::DOMNode*> styles;
+  for (auto child = root->getFirstChild(); child; child = child->getNextSibling()) {
+    if (child->name == "style") styles.insert(child.get());
+    if (child->name == "defs") {
+      for (auto style = child->getFirstChild("style"); style;
+           style = style->getNextSibling("style"))
+        styles.insert(style.get());
+    }
+  }
   std::vector<const pagx::DOMNode*> pending = {root.get()};
   while (!pending.empty()) {
     auto node = pending.back();
     pending.pop_back();
     if (node->type != pagx::DOMNodeType::Element) continue;
+    if (node->name == "metadata") continue;
     if (elements.count(node->name) == 0) return false;
+    if (node->name == "style") {
+      if (styles.count(node) == 0) return false;
+      auto css = node->getFirstChild();
+      std::unordered_map<std::string, std::string> rules;
+      if (css && (css->type != pagx::DOMNodeType::Text || css->getNextSibling() ||
+                  HasExternalPaintURL(css->name) || !pagx::ParseSvgClassRules(css->name, &rules)))
+        return false;
+    }
     for (const auto& attr : node->attributes) {
+      if (HasExternalPaintURL(attr.value)) return false;
       if (attr.name == "href" || attr.name == "xlink:href") {
         if (attr.value.empty() ||
             (attr.value[0] != '#' &&

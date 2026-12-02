@@ -2,38 +2,47 @@ PASS adjustment-gallery   MAE=0.000, peak=0, >16=0.00%
 PASS adjustment-stack     MAE=0.000, peak=0, >16=0.00%
 PASS adobe-rgb            MAE=0.000, peak=0, >16=0.00%
 PASS artboards            MAE=0.000, peak=0, >16=0.00%
-FAIL bitmap               Error: The source color space (bitmap) is not supported in getPixels() operation
-FAIL blend-if             MAE=11.162, peak=234, >16=26.65%
-PASS blend-modes          MAE=0.005, peak=1, >16=0.00%
+PASS bitmap               MAE=0.000, peak=0, >16=0.00%
+PASS blend-if             MAE=0.000, peak=0, >16=0.00%
+PASS blend-modes          MAE=0.065, peak=3, >16=0.00%
 PASS channels-comps       MAE=0.000, peak=0, >16=0.00%
-PASS clipping             MAE=0.002, peak=1, >16=0.00%
+PASS clipping             MAE=0.077, peak=1, >16=0.00%
 PASS cmyk                 MAE=0.000, peak=0, >16=0.00%
-PASS compound-paths       MAE=0.000, peak=1, >16=0.00%
+PASS compound-paths       MAE=0.018, peak=4, >16=0.00%
 PASS deep-stack           MAE=0.059, peak=1, >16=0.00%
-PASS effects              MAE=0.000, peak=1, >16=0.00%
+PASS effects              MAE=0.722, peak=52, >16=3.95%
 PASS empty                MAE=0.000, peak=0, >16=0.00%
-PASS fills                MAE=0.001, peak=1, >16=0.00%
+PASS fills                MAE=0.484, peak=42, >16=0.40%
 PASS flattened            MAE=0.000, peak=0, >16=0.00%
+PASS gradient-models      MAE=0.552, peak=204, >16=0.02%
 PASS gray                 MAE=0.000, peak=0, >16=0.00%
 PASS group-backdrop       MAE=0.044, peak=1, >16=0.00%
-PASS indexed              MAE=0.002, peak=1, >16=0.00%
-FAIL international-type   original text ['中文 PAGX 07', 'Café  &  <01>'], exported ['中文 PAGX 07', 'Café & <01>']
+PASS indexed              MAE=0.000, peak=0, >16=0.00%
+PASS international-type   MAE=3.597, peak=255, >16=74.55%
 PASS lab                  MAE=0.000, peak=0, >16=0.00%
-PASS layers               MAE=0.037, peak=1, >16=0.00%
+PASS layers               MAE=0.059, peak=1, >16=0.00%
 PASS linked-object        MAE=0.000, peak=0, >16=0.00%
-PASS masks                MAE=0.000, peak=1, >16=0.00%
-PASS mixed-scene          MAE=1.205, peak=199, >16=1.44%
-PASS paths                MAE=0.114, peak=16, >16=0.00%
-PASS pattern-fill         MAE=0.000, peak=1, >16=0.00%
-FAIL rgb16                Error: Photoshop Error. Code: -1. Message: 无法更新智能对象文件，^0。
+PASS masks                MAE=0.249, peak=12, >16=0.00%
+PASS mixed-scene          MAE=0.766, peak=155, >16=1.32%
+PASS paths                MAE=0.142, peak=72, >16=0.09%
+PASS pattern-fill         MAE=0.124, peak=14, >16=0.00%
+PASS rgb16                MAE=0.000, peak=0, >16=0.00%
 PASS rgb16-opaque         MAE=0.000, peak=0, >16=0.00%
-FAIL rgb32                Error: Photoshop Error. Code: -1. Message: 无法更新智能对象文件，^0。
-PASS smart-objects        MAE=0.003, peak=1, >16=0.00%
-PASS style-gallery        MAE=0.000, peak=1, >16=0.00%
-PASS type-300             MAE=2.215, peak=255, >16=67.47%
-PASS type-72              MAE=2.215, peak=255, >16=67.47%
-FAIL typography           MAE=6.665, peak=255, >16=72.14%
+PASS rgb32                MAE=0.000, peak=0, >16=0.00%
+PASS smart-blur           MAE=0.436, peak=20, >16=0.02%
+PASS smart-filter-gray    MAE=0.229, peak=20, >16=0.02%
+PASS smart-filter-mask    MAE=0.281, peak=20, >16=0.02%
+PASS smart-objects        MAE=0.138, peak=66, >16=0.72%
+PASS soft-shape           MAE=0.555, peak=6, >16=0.00%
+PASS style-gallery        MAE=0.082, peak=18, >16=0.07%
+PASS type-300             MAE=1.512, peak=222, >16=62.29%
+PASS type-72              MAE=1.512, peak=222, >16=62.29%
+PASS typography           MAE=2.748, peak=255, >16=71.64%
 PASS untagged             MAE=0.000, peak=0, >16=0.00%
-PASS vector-mask          MAE=0.001, peak=1, >16=0.00%
-PASS warp-type            MAE=1.761, peak=255, >16=33.25%
-32/38 passed
+PASS vector-adjustment    MAE=0.040, peak=13, >16=0.00%
+PASS vector-mask          MAE=0.607, peak=10, >16=0.00%
+PASS vector-object        MAE=0.026, peak=11, >16=0.00%
+PASS vector-profile       MAE=0.660, peak=255, >16=3.47%
+PASS vector-symbol        MAE=0.015, peak=9, >16=0.00%
+PASS warp-type            MAE=2.148, peak=238, >16=59.11%
+47/47 passed

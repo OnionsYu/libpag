@@ -185,8 +185,15 @@ def check_structure(scene, name):
         if (tags["Image"] or len(instances) != 2 or len(set(instances)) != 1 or
                 not tags["Ellipse"] or (name == "smart-blur" and tags["BlurFilter"] != 1)):
             raise ValueError("expected two instances sharing an editable vector source")
-    if name == "smart-filter-mask" and (tags["Image"] != 1 or not tags["Ellipse"] or not tags["Composition"]):
-        raise ValueError("only the locally masked filter instance requires a Photoshop capture")
+    if name == "vector-symbol" and (tags["Image"] or not tags["Composition"] or tags["Ellipse"] != 1 or
+                                   "#c69871" not in {e.get("color", "").lower() for e in scene.iter("Fill")}):
+        raise ValueError("expected an editable SVG symbol with its class fill")
+    if name in ("smart-filter-mask", "smart-filter-gray"):
+        copies = [l.get("composition") for l in scene.iter("Layer") if l.get("composition")]
+        if (tags["Image"] != 2 or tags["Ellipse"] != 1 or tags["BlurFilter"] != 1 or
+                len(copies) != 3 or len(set(copies)) != 1 or
+                not any(l.get("blendMode") == "plusLighter" for l in scene.iter("Layer"))):
+            raise ValueError("a partial filter mask needs two complementary masks over a single vector source")
     if name == "smart-objects" and (tags["Composition"] < 2 or not any(l.get("composition") for l in scene.iter("Layer"))):
         raise ValueError("missing nested reusable smart object")
     if name == "linked-object":
@@ -259,7 +266,7 @@ def verify(args, folder):
             elif name == "gradient-models":
                 # The discontinuity at the conic seam can cross one output sample.
                 good = mae <= 0.75 and changed <= 0.1
-            elif name == "smart-blur":
+            elif name in ("smart-blur", "smart-filter-gray"):
                 good = mae <= 0.75 and changed <= 0.1 and peak <= 24
             elif name in ("masks", "vector-mask", "soft-shape"):
                 good = mae <= 1 and peak <= 16 and changed == 0
@@ -269,7 +276,7 @@ def verify(args, folder):
                 good = mae <= 0.5 and changed <= 1
             elif name == "mixed-scene":
                 good = mae <= 2 and changed <= 3
-            elif name in ("paths", "fills", "compound-paths", "pattern-fill", "style-gallery", "vector-object", "vector-adjustment", "smart-filter-mask", "clipping", "group-backdrop", "blend-if"):
+            elif name in ("paths", "fills", "compound-paths", "pattern-fill", "style-gallery", "vector-object", "vector-symbol", "vector-adjustment", "smart-filter-mask", "clipping", "group-backdrop", "blend-if"):
                 good = mae <= 0.5 and changed <= 2
             else:
                 good = peak <= 1

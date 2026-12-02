@@ -145,19 +145,20 @@ function sampledMaster(
   }
   return sampled;
 }
-function filterRadii(
+function readFilters(
   placed: PlacedLayer,
   mask: FilterEffectsMask | undefined,
   hasFilterMask: boolean,
   width: number,
   height: number,
-): number[] {
+  addon: Addon,
+): Pick<InstanceContent, "blurs" | "filterMasks"> {
   const fx = placed.filter;
   if (!fx) {
     if (hasFilterMask) throw Error("实例滤镜描述缺失");
-    return [];
+    return {};
   }
-  if (!fx.enabled) return [];
+  if (!fx.enabled) return {};
   if (!fx.validAtPosition) throw Error("智能滤镜当前放置位置无效");
   const blurs: number[] = [];
   for (const item of fx.list.filter((f) => f.enabled)) {
@@ -172,28 +173,54 @@ function filterRadii(
       throw Error("实例的智能滤镜组合需要 Photoshop 合成");
     if (item.filter.radius.value > 0) blurs.push(item.filter.radius.value);
   }
-  if (blurs.length && hasFilterMask && fx.maskEnabled) {
-    const extra = mask?.extra;
-    if (
-      !mask ||
-      !extra ||
-      mask.depth !== 8 ||
-      (!fx.maskExtendWithWhite &&
-        (extra.left > 0 ||
-          extra.top > 0 ||
-          extra.right < width ||
-          extra.bottom < height))
-    )
-      throw Error("未能读取完整的智能滤镜蒙版");
-    const pixels =
-      require("../vendor/ag-psd.js").getFilterEffectsMaskExtraImageData(mask);
-    if (
-      !pixels ||
-      pixels.data.some((v: number, i: number) => i % 4 === 0 && v !== 255)
-    )
-      throw Error("智能滤镜使用局部蒙版");
+  if (!blurs.length || !hasFilterMask || !fx.maskEnabled) return { blurs };
+  const extra = mask?.extra;
+  if (!mask || !extra || mask.depth !== 8) throw Error("未能读取智能滤镜蒙版");
+  const pixels =
+    require("../vendor/ag-psd.js").getFilterEffectsMaskExtraImageData(mask);
+  if (
+    !pixels ||
+    pixels.width !== extra.right - extra.left ||
+    pixels.height !== extra.bottom - extra.top ||
+    pixels.data.length !== pixels.width * pixels.height * 4
+  )
+    throw Error("滤镜蒙版坐标与采样不符");
+  const bounds = {
+    left: extra.left,
+    top: extra.top,
+    right: extra.right,
+    bottom: extra.bottom,
+  };
+  const full =
+    bounds.left <= 0 &&
+    bounds.top <= 0 &&
+    bounds.right >= width &&
+    bounds.bottom >= height;
+  const outside = fx.maskExtendWithWhite ? 255 : 0;
+  let white = full || outside === 255,
+    black = full || outside === 0;
+  for (let i = 0; (white || black) && i < pixels.data.length; i += 4) {
+    white = white && pixels.data[i] === 255;
+    black = black && pixels.data[i] === 0;
   }
-  return blurs;
+  if (white) return { blurs };
+  if (black) return {};
+  function alphaMask(inverse: boolean) {
+    const rgba = new Uint8Array(pixels.data.length).fill(255);
+    for (let i = 0; i < rgba.length; i += 4)
+      rgba[i + 3] = inverse ? 255 - pixels.data[i] : pixels.data[i];
+    return {
+      bounds,
+      density: 1,
+      feather: 0,
+      background: inverse ? 255 - outside : outside,
+      src: addon.pixelsToDataURI(rgba.buffer, pixels.width, pixels.height, 4),
+    };
+  }
+  return {
+    blurs,
+    filterMasks: { original: alphaMask(true), filtered: alphaMask(false) },
+  };
 }
 export async function readInstance(
   parent: any,
@@ -209,12 +236,13 @@ export async function readInstance(
   const placed = layer.placedLayer;
   if (!placed || !file || d.smartObject?.linkMissing)
     throw Error("找不到智能对象源文件");
-  const blurs = filterRadii(
+  const filters = readFilters(
     placed,
     mask,
     !!d.hasFilterMask,
     parent.width,
     parent.height,
+    addon,
   );
   if (placed.warp?.style && placed.warp.style !== "none")
     throw Error("实例使用非投影网格变形");
@@ -263,7 +291,7 @@ export async function readInstance(
           ],
         };
         library.sources.set(id, source);
-        return { kind: "instance", matrix, source, blurs };
+        return { kind: "instance", matrix, source, ...filters };
       }
       const ext = extension(bytes),
         folder = await storage.getTemporaryFolder();
@@ -342,6 +370,6 @@ export async function readInstance(
     kind: "instance",
     matrix,
     source: sampledMaster(source, layer, matrix, addon),
-    blurs,
+    ...filters,
   };
 }
