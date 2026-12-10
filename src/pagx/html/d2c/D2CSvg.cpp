@@ -122,7 +122,8 @@ class SvgWriter {
       auto c = stop->color;
       c.alpha = 1;
       stops += "<stop" + Attr("offset", std::clamp(stop->offset, 0.f, 1.f)) +
-               Attr("stop-color", PaintColor(c)) + Attr("stop-opacity", stop->color.alpha) + "/>";
+               Attr("stop-color", PaintColor(c)) + Attr("stop-opacity", Alpha(stop->color.alpha)) +
+               "/>";
     }
     if (!g->matrix.isIdentity()) attrs += Attr("gradientTransform", MatrixCSS(g->matrix));
     defs += "<" + tag + Attr("id", gid) +
@@ -138,7 +139,7 @@ class SvgWriter {
       if (col.empty()) return {};
       return (binding.property == "fill" ? Attr("style", std::string(binding.declaration))
                                          : Attr("fill", col)) +
-             (contour || f->alpha >= 0.999f ? "" : Attr("fill-opacity", f->alpha)) +
+             (contour || f->alpha >= 1 ? "" : Attr("fill-opacity", Alpha(f->alpha))) +
              (f->fillRule == FillRule::EvenOdd ? Attr("fill-rule", "evenodd") : "");
     }
     auto* s = static_cast<const Stroke*>(e);
@@ -148,7 +149,7 @@ class SvgWriter {
     std::string attrs = Attr("fill", "none") +
                         (binding.property == "stroke" ? Attr("style", std::string(binding.declaration))
                                                       : Attr("stroke", col)) + Attr("stroke-width", s->width);
-    if (!contour && s->alpha < 0.999f) attrs += Attr("stroke-opacity", s->alpha);
+    if (!contour && s->alpha < 1) attrs += Attr("stroke-opacity", Alpha(s->alpha));
     if (!s->dashes.empty()) {
       std::string d;
       for (auto v : s->dashes) {
@@ -231,7 +232,7 @@ class SvgWriter {
         auto m = BuildGroupMatrix(g);
         std::string attrs;
         if (!m.isIdentity()) attrs += Attr("transform", MatrixCSS(m));
-        if (g->alpha < 0.999f) attrs += Attr("opacity", g->alpha);
+        if (g->alpha < 1) attrs += Attr("opacity", Alpha(g->alpha));
         if (!inner.empty()) body += attrs.empty() ? inner : "<g" + attrs + ">" + inner + "</g>";
         // VectorGroup passes transformed geometry to following parent painters. Group opacity
         // affects the group's own painters, while its geometry remains available to the parent.
@@ -293,7 +294,7 @@ class SvgWriter {
     m.ty -= origin.y;
     std::string attrs;
     if (!m.isIdentity()) attrs += Attr("transform", MatrixCSS(m));
-    if (l->alpha < 0.999f && mask != MaskType::Contour) attrs += Attr("opacity", l->alpha);
+    if (l->alpha < 1 && mask != MaskType::Contour) attrs += Attr("opacity", Alpha(l->alpha));
     if (auto blend = BlendModeToMixBlendMode(l->blendMode);
         blend && !mask && l->blendMode != BlendMode::Normal)
       attrs += Attr("style", std::string("mix-blend-mode:") + blend);

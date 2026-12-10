@@ -183,11 +183,50 @@ async function themedPaint(browser, cli, out) {
   }
 }
 
+async function visibilityLayout(browser, cli, out) {
+  const src = path.join(out, 'visibility.pagx'), dst = path.join(out, 'visibility.html');
+  fs.writeFileSync(src, `<pagx width="320" height="160"><Layer id="stack" width="240" height="64"
+    layout="horizontal" padding="8" gap="-4" alignment="start">
+    <Layer id="fixed" width="32" height="16" alpha="0" flex="9"/>
+    <Layer id="weighted" flex="3" visible="false" height="20"/>
+    <Layer id="excluded" includeInLayout="false" visible="false" width="40" height="12"/>
+    <Layer id="visible" flex="1" height="20"><Rectangle position="5,5" size="10,10"/><Fill color="#445566"/></Layer>
+    <Layer id="faint" width="20" height="16" alpha="0.00001"><Text text="Faint"/></Layer>
+    </Layer></pagx>`);
+  execFileSync(cli, ['export', '--html-profile', 'd2c', '--html-fit', 'none', '--input', src, '--output', dst]);
+  const page = await openPage(browser, dst, 320);
+  try {
+    const sizes = await page.evaluate(() => {
+      const stack = document.querySelector('.page [data-node-id="stack"]');
+      const slots = [...stack.querySelectorAll(':scope > [aria-hidden="true"]')];
+      const visible = stack.querySelector('[data-node-id="visible"]');
+      const box = e => e.getBoundingClientRect();
+      const measure = () => [box(slots[0]).width, box(slots[1]).width, box(visible).width, box(visible).left - box(stack).left];
+      const before = measure();
+      stack.style.width = '320px';
+      return { before, after: measure(), slots: slots.length, opacity: +getComputedStyle(stack.querySelector('[data-node-id="faint"]')).opacity,
+        anonymous: slots.every(s => !s.hasAttribute('data-node-id') && !s.textContent.trim()) };
+    });
+    assert.equal(sizes.slots, 2);
+    assert(sizes.anonymous && Math.abs(sizes.opacity - 0.00001) < 1e-10);
+    // Available main size minus fixed children and three negative gaps, in a 3:1 ratio.
+    for (const [i, width] of [240, 320].entries()) {
+      const unit = (width - 16 - 32 - 20 + 12) / 4;
+      const measured = i ? sizes.after : sizes.before;
+      [32, unit * 3, unit, 8 + 32 + unit * 3 - 8].forEach((v, j) =>
+        assert(Math.abs(measured[j] - v) <= 0.5, JSON.stringify({ width, measured, expected: v })));
+    }
+  } finally {
+    await page.close();
+  }
+}
+
 async function responsive(browser, args) {
   const [cli, fragmentPair, out] = args;
   assert(out, 'responsive PAGX_CLI FRAGMENT_PAIR OUTPUT_DIR');
   fs.mkdirSync(out, { recursive: true });
   await themedPaint(browser, cli, out);
+  await visibilityLayout(browser, cli, out);
   const near = (v, expected) => assert(Math.abs(v - expected) <= 0.5, v + ' differs from ' + expected);
   const page = await openPage(browser, fragmentPair, 900);
   try {

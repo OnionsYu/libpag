@@ -30,7 +30,8 @@ using Groups = std::vector<std::vector<size_t>>;
 void ToFlow(D2CNode& n) {
   n.flow = true;
   n.staticAnchor = false;
-  n.grow = false;
+  n.nativeSizing = false;
+  n.grow = 0;
   n.stretch = false;
   if (n.widthType == Sizing::Fill) n.widthType = Sizing::Fixed;
   if (n.heightType == Sizing::Fill) n.heightType = Sizing::Fixed;
@@ -71,7 +72,7 @@ D2CNode* Background(Nodes& nodes) {
 }
 bool Mergeable(const D2CNode& n) {
   return (n.kind == Kind::Shape || n.kind == Kind::Box) && !n.paint.count("clip-path") &&
-         n.opacity >= 0.999f && n.blend.empty() && !n.svg && !n.inkBounds && n.component.empty();
+         n.opacity == 1 && n.blend.empty() && !n.svg && !n.inkBounds && n.component.empty();
 }
 Nodes GroupInset(Nodes nodes, float width) {
   Nodes out;

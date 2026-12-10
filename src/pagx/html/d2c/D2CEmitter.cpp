@@ -192,7 +192,8 @@ void Emitter::emit(const D2CNode& n, const D2CNode& parent, bool relative, bool 
   auto start = out.size();
   auto url = n.useImageAsset && !n.svg ? assets.resolve(n.image) : std::string{};
   bool row = parent.layout && parent.layout->row;
-  auto css = nodeStyle(n, row, !url.empty());
+  auto css =
+      nodeStyle(n, row, !url.empty(), parent.layout && parent.layout->align == Alignment::Stretch);
   if (negativeGap) css[row ? "margin-left" : "margin-top"] = Pixels(parent.layout->gap);
   if (relative) css.try_emplace("position", "relative");
   if (n.inkBounds) css.try_emplace("position", "relative");
@@ -231,6 +232,10 @@ void Emitter::emit(const D2CNode& n, const D2CNode& parent, bool relative, bool 
     case Kind::Input:
       tag = "input";
       attrs += Attr("type", n.email ? "email" : "text") + Attr("placeholder", n.plainText());
+      break;
+    case Kind::Slot:
+      tag = "div";
+      attrs += Attr("aria-hidden", "true");
       break;
     case Kind::Shape:
       tag = "div";

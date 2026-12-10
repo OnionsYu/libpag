@@ -193,13 +193,13 @@ float BlurRadius(float x, float y) {
 }
 std::string PaintColor(const Color& color, float alpha) {
   float a = color.alpha * alpha;
-  if (a <= 0.004f) return {};
+  if (a <= 0) return {};
   if (color.colorSpace != ColorSpace::SRGB) return ColorToRGBA(color, alpha);
-  if (a >= 0.996f) return ColorToHexString(color);
+  if (a >= 1) return ColorToHexString(color);
   int r, g, b;
   ColorToRGB(color, r, g, b);
   return "rgba(" + std::to_string(r) + "," + std::to_string(g) + "," + std::to_string(b) + "," +
-         Number(a, 3) + ")";
+         Alpha(a) + ")";
 }
 std::string FirstColor(const Node* owner, const ColorSource* c, float alpha) {
   if (auto binding = ColorBinding::Read(owner, c)) return binding.cssValue(alpha);

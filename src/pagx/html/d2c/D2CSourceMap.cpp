@@ -19,6 +19,7 @@
 #include "pagx/html/d2c/D2CSourceMap.h"
 #include <unordered_set>
 #include "pagx/html/HTMLBuilder.h"
+#include "pagx/html/d2c/D2CConverter.h"
 #include "pagx/nodes/Composition.h"
 #include "pagx/nodes/Fill.h"
 #include "pagx/nodes/Font.h"
@@ -118,7 +119,8 @@ void Contributors(std::string& out, const Layer& layer) {
 }
 }  // namespace
 
-SourceMap::SourceMap(const Layer* frame, const std::vector<Layer*>& roots) {
+SourceMap::SourceMap(const Layer* frame, const std::vector<Layer*>& roots,
+                     const Converter& converter) {
   std::vector<const Node*> pending;
   auto ref = [&](const Node* node) {
     auto [it, added] = definitions.emplace(node, definitions.size() + 1);
@@ -141,6 +143,7 @@ SourceMap::SourceMap(const Layer* frame, const std::vector<Layer*>& roots) {
       for (auto* layer : static_cast<const Composition*>(node)->layers) edge(layer);
     } else {
       auto* layer = static_cast<const Layer*>(node);
+      if (auto* reason = converter.omitted(layer)) records += Attr("data-pagx-omitted", reason);
       if (layer->mask) records += Attr("data-pagx-mask-ref", ref(layer->mask));
       if (layer->composition) records += Attr("data-pagx-composition-ref", ref(layer->composition));
       records += ">";
@@ -154,7 +157,7 @@ SourceMap::SourceMap(const Layer* frame, const std::vector<Layer*>& roots) {
 
 std::string SourceMap::attributes(const D2CNode& n, bool placeholder) {
   auto it = definitions.find(n.source);
-  if (it == definitions.end()) return {};
+  if (n.kind == Kind::Slot || it == definitions.end()) return {};
   std::string out = Attr("data-pagx-owner", std::to_string(++owners)) +
                     Attr("data-pagx-source-ref", std::to_string(it->second));
   out += Identity(*n.source, false, placeholder && !n.sourceId.empty() ? &n.sourceId : nullptr);

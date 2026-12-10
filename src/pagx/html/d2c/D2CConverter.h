@@ -46,6 +46,7 @@ Rect MapBounds(const Matrix& matrix, const Rect& bounds);
 std::optional<Rect> GeometryBounds(const Element* element);
 std::string Number(double value, int precision = 2);
 std::string Pixels(double value);
+std::string Alpha(float value);
 std::string MatrixCSS(const Matrix& matrix);
 float BlurRadius(float x, float y);
 std::string PaintColor(const Color& color, float alpha = 1);
@@ -84,6 +85,7 @@ class Converter {
   const Expanded& expand(const Layer* layer);
   Matrix placement(const Layer* layer) const;
   bool visible(const Layer* layer) const;
+  const char* omitted(const Layer* layer) const;
   size_t conflicts = 0;
   size_t occludedCount() const {
     return occluded.size();

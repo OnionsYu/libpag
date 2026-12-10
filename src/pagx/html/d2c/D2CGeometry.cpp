@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <iomanip>
 #include <locale>
 #include <sstream>
@@ -99,6 +100,12 @@ std::string Pixels(double value) {
   return std::abs(value) < 0.005 ? "0" : Number(value) + "px";
 }
 
+std::string Alpha(float value) {
+  // Preserve positive subpixel alpha and values immediately below one.
+  char out[32];
+  std::snprintf(out, sizeof(out), "%.9g", static_cast<double>(value));
+  return out;
+}
 std::string MatrixCSS(const Matrix& m) {
   return "matrix(" + Number(m.a, 4) + "," + Number(m.b, 4) + "," + Number(m.c, 4) + "," +
          Number(m.d, 4) + "," + Number(m.tx, 4) + "," + Number(m.ty, 4) + ")";

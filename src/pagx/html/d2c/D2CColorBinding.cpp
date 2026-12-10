@@ -19,7 +19,7 @@
 #include "pagx/html/d2c/D2CColorBinding.h"
 #include <algorithm>
 #include <cctype>
-#include "pagx/utils/StringParser.h"
+#include "pagx/html/d2c/D2CConverter.h"
 
 namespace pagx::d2c {
 namespace {
@@ -124,7 +124,7 @@ std::string ColorBinding::cssValue(float paintAlpha) const {
   if (paintAlpha >= 1.0f) return std::string(expression);
   // Apply only the independent painter opacity. The variable supplies its own RGBA alpha.
   return "color-mix(in srgb, " + std::string(expression) + " " +
-         CssFloatToString(std::max(0.0f, paintAlpha) * 100.0f) + "%, transparent)";
+         Alpha(std::max(0.0f, paintAlpha) * 100.0f) + "%, transparent)";
 }
 
 std::pair<std::string, std::string> ColorBinding::cssProperty(std::string_view name,

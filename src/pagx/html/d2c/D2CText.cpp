@@ -186,7 +186,7 @@ bool Converter::textNode(D2CNode& n, const Layer* l, float parentWidth) {
                  Pixels(2 * BlurRadius(s->blurX, s->blurY)) + " " + col;
     }
   if (!shadows.empty()) n.textStyle["text-shadow"] = shadows;
-  if (n.opacity < 0.999f) n.textStyle["opacity"] = Number(n.opacity, 3);
+  if (n.opacity < 1) n.textStyle["opacity"] = Alpha(n.opacity);
   if (resize != "width-and-height" && tb && std::isfinite(tb->width) && tb->width > 0) {
     n.fixedWidth =
         parentWidth > 0 && tb->width > parentWidth + 1 ? std::ceil(parentWidth) : tb->width;

@@ -37,6 +37,13 @@ Sizing SizeType(const std::string& type) {
   if (type == "hug") return Sizing::Hug;
   return type == "fill" ? Sizing::Fill : Sizing::Fixed;
 }
+void SetSizing(D2CNode& n, const Layer* l, bool design) {
+  n.nativeSizing = !design;
+  n.grow = std::max(l->flex, std::strtof(Metadata(l, "stack-child-primary-grow").c_str(), nullptr));
+  n.stretch = Metadata(l, "stack-child-align-self") == "stretch";
+  n.widthType = SizeType(Metadata(l, "cocraft-width-size-type"));
+  n.heightType = SizeType(Metadata(l, "cocraft-height-size-type"));
+}
 Layout ReadLayout(const Layer* layer) {
   Layout l;
   l.row = layer->layout == LayoutMode::Horizontal;
@@ -119,13 +126,13 @@ bool Fits(const D2CNode& n) {
          n.box.height + 0.5f;
 }
 D2CNode Collapse(D2CNode n) {
-  if (n.kind != Kind::Box || !n.paint.empty() || n.clip || n.opacity < 0.999f || !n.blend.empty() ||
+  if (n.kind != Kind::Box || !n.paint.empty() || n.clip || n.opacity < 1 || !n.blend.empty() ||
       !n.transform.empty() || n.children.size() != 1 || n.inferred ||
       (n.layout && !n.layout->padding.isZero()))
     return n;
   auto& c = n.children.front();
   if ((!n.component.empty() && !c.component.empty() && n.component != c.component) ||
-      (n.layout && !c.flow) ||
+      c.kind == Kind::Slot || (n.layout && !c.flow) ||
       (!n.layout && (std::abs(c.box.x) > 0.5f || std::abs(c.box.y) > 0.5f)) ||
       (n.widthType != Sizing::Hug && std::abs(n.box.width - c.box.width) > 1) ||
       (n.heightType != Sizing::Hug && std::abs(n.box.height - c.box.height) > 1) ||
@@ -184,10 +191,7 @@ D2CNode Converter::base(const Layer* l, Kind kind, bool flow, Point offset) {
   n.box = parentBounds(l);
   n.box.x += offset.x;
   n.box.y += offset.y;
-  n.grow = l->flex > 0 || std::strtof(Metadata(l, "stack-child-primary-grow").c_str(), nullptr) > 0;
-  n.stretch = Metadata(l, "stack-child-align-self") == "stretch";
-  n.widthType = SizeType(Metadata(l, "cocraft-width-size-type"));
-  n.heightType = SizeType(Metadata(l, "cocraft-height-size-type"));
+  SetSizing(n, l, design);
   n.opacity = l->alpha;
   if (auto blend = BlendModeToMixBlendMode(l->blendMode);
       blend && l->blendMode != BlendMode::Normal)
@@ -204,6 +208,7 @@ D2CNode Converter::base(const Layer* l, Kind kind, bool flow, Point offset) {
 }
 
 Stats Converter::stats(const Layer* l) {
+  if (!visible(l)) return {};
   if (auto it = statistics.find(l); it != statistics.end()) return it->second;
   Stats st;
   float fs = TextSize(l->contents);
@@ -236,7 +241,7 @@ Stats Converter::stats(const Layer* l) {
 }
 
 bool Converter::paintsPixels(const Layer* l, size_t depth) {
-  if (!l || depth > 80) return false;
+  if (!visible(l) || depth > 80) return false;
   if (!l->styles.empty() || HasPaint(l->contents)) return true;
   if (l->composition)
     for (auto* c : l->composition->layers)
@@ -248,7 +253,7 @@ bool Converter::paintsPixels(const Layer* l, size_t depth) {
 
 bool Converter::hasPanel(const Layer* l, float area) {
   for (auto child : expand(l).children) {
-    if (expand(child.layer).children.empty()) continue;
+    if (!visible(child.layer) || expand(child.layer).children.empty()) continue;
     auto r = localBounds(child.layer);
     if ((r.width * r.height >= area && !paint(child.layer, {0, 0, 1, 1}, false).empty()) ||
         hasPanel(child.layer, area))
@@ -270,6 +275,7 @@ bool Converter::imageSlot(const Layer* l, const Stats& counts) {
   return found;
 }
 void Converter::imageSource(D2CNode& n, const Layer* l) {
+  if (!visible(l)) return;
   const auto* p = FindImage(l->contents);
   if (!p && !design) p = FindImage(PaintSource(l)->contents);
   if (p) {
@@ -285,7 +291,8 @@ void Converter::imageSource(D2CNode& n, const Layer* l) {
 
 bool Converter::graphic(D2CNode& n, const Layer* l, const Stats& counts, Point offset) {
   auto& kids = expand(l).children;
-  bool decor = l->alpha < 0.7 || l->blendMode != BlendMode::Normal ||
+  bool decor = (l->alpha < 0.7 && !(kids.empty() && SimpleShape(l))) ||
+               l->blendMode != BlendMode::Normal ||
                std::any_of(l->filters.begin(), l->filters.end(),
                            [](auto* f) { return f->nodeType() == NodeType::BlurFilter; });
   if (counts.images || (decor && !n.flow && !options.keepDecor)) {
@@ -418,7 +425,21 @@ void Converter::buildPaintPhase(std::vector<D2CNode>& out, const Layer* l, Layer
 }
 void Converter::build(std::vector<D2CNode>& out, const Layer* l, bool flow, Point offset,
                       float pw) {
-  if (!visible(l)) return;
+  if (!visible(l)) {
+    if (l && flow) {
+      D2CNode slot;
+      slot.kind = Kind::Slot;
+      slot.source = l;
+      slot.flow = true;
+      SetSizing(slot, l, design);
+      slot.box = l->layoutBounds();
+      // A paintless slot has no intrinsic content to size a CSS hug dimension.
+      if (slot.widthType == Sizing::Hug) slot.widthType = Sizing::Fixed;
+      if (slot.heightType == Sizing::Hug) slot.heightType = Sizing::Fixed;
+      out.push_back(std::move(slot));
+    }
+    return;
+  }
   if (building.size() >= 512 || !building.insert(l).second) {
     diagnostics->diagnostics.push_back("cyclic or excessively deep layer: " + l->id);
     return;
@@ -464,7 +485,11 @@ void Converter::build(std::vector<D2CNode>& out, const Layer* l, bool flow, Poin
   auto counts = stats(l);
   const bool expandComposition = !design && l->composition && !l->composition->layers.empty();
   bool splitPaint = !design && !l->contents.empty() && (expandComposition || !ex.children.empty());
-  if (!counts.text && !expandComposition) {
+  bool layoutSlots =
+      ex.layout && std::any_of(ex.children.begin(), ex.children.end(), [&](Child child) {
+        return child.inLayout && !visible(child.layer);
+      });
+  if (!counts.text && !expandComposition && !layoutSlots) {
     auto icons = std::count_if(ex.children.begin(), ex.children.end(),
                                [](auto c) { return c.inLayout && FlowItem(c.layer); });
     bool panel =
@@ -506,15 +531,16 @@ void Converter::build(std::vector<D2CNode>& out, const Layer* l, bool flow, Poin
     n.clip = n.clip || (l->hasScrollRect && (l->scrollRect.x != 0 || l->scrollRect.y != 0));
   }
   if (!flow && !ex.layout && n.paint.empty() && !n.clip && !l->mask && n.blend.empty() &&
-      n.opacity >= 0.999f && Translation(m) && n.component.empty() && !ownText &&
-      !expandComposition && !splitPaint) {
+      n.opacity == 1 && Translation(m) && n.component.empty() && !ownText && !expandComposition &&
+      !splitPaint) {
     for (auto c : ex.children) build(out, c.layer, false, {offset.x + m.tx, offset.y + m.ty}, pw);
     return;
   }
   if (ex.layout) n.layout = ReadLayout(ex.layout);
   else {
     n.widthType = n.heightType = Sizing::Fixed;
-    n.grow = n.stretch = false;
+    n.grow = 0;
+    n.stretch = false;
   }
   Point childOffset = {-r.x, -r.y};
   if (n.clip && l->hasScrollRect && (l->scrollRect.x != 0 || l->scrollRect.y != 0)) {

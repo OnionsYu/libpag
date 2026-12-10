@@ -74,8 +74,8 @@ std::optional<Rect> Cover(const Layer* l) {
     return {};
   auto* rect = static_cast<const Rectangle*>(source->contents[0]);
   auto* fill = static_cast<const Fill*>(source->contents[1]);
-  if (rect->roundness != 0 || fill->alpha != 1 || fill->blendMode != BlendMode::Normal ||
-      ColorBinding::Read(fill) || !OpaquePaint(fill->color))
+  if (l->hasConstraints() || rect->hasConstraints() || rect->roundness != 0 || fill->alpha != 1 ||
+      fill->blendMode != BlendMode::Normal || ColorBinding::Read(fill) || !OpaquePaint(fill->color))
     return {};
   auto area = GeometryBounds(rect);
   if (area && l->hasScrollRect) {
@@ -91,6 +91,12 @@ std::optional<Rect> Cover(const Layer* l) {
   return area;
 }
 
+bool Covers(const Rect& outer, const Rect& inner) {
+  // An antialiased shared fractional edge can still reveal the lower layer.
+  auto edge = [](float a, float b) { return b >= a + 1 || (a == b && a == std::floor(a)); };
+  return !inner.isEmpty() && edge(outer.x, inner.x) && edge(outer.y, inner.y) &&
+         edge(-Right(outer), -Right(inner)) && edge(-Bottom(outer), -Bottom(inner));
+}
 }  // namespace
 
 Converter::Converter(const PAGXDocument& document, const HTMLD2COptions& config)
@@ -109,12 +115,22 @@ Converter::Converter(const PAGXDocument& document, const HTMLD2COptions& config)
     auto* l = static_cast<const Layer*>(n.get());
     if (!l->includeInLayout && Metadata(l, "stack-positioning") == "auto") ++conflicts;
   }
-  if (options.cullOccluded) cull();
+  if (options.cullOccluded && doc.animations.empty() && doc.dataBinds.empty() &&
+      std::none_of(doc.nodes.begin(), doc.nodes.end(), [&](const auto& n) {
+        return n->nodeType() == NodeType::Composition && doc.isMountedComposition(n.get());
+      }))
+    cull();
 }
 
 bool Converter::visible(const Layer* layer) const {
-  return layer && layer->visible && layer->alpha > 0.001f && masks.count(layer) == 0 &&
-         occluded.count(layer) == 0;
+  return layer && !omitted(layer);
+}
+
+const char* Converter::omitted(const Layer* layer) const {
+  if (!layer->visible) return "hidden";
+  if (layer->alpha <= 0) return "zero-opacity";
+  if (masks.count(layer)) return "mask";
+  return occluded.count(layer) ? "covered" : nullptr;
 }
 
 const Expanded& Converter::expand(const Layer* l) {
@@ -123,11 +139,14 @@ const Expanded& Converter::expand(const Layer* l) {
   result.layout = l->layout != LayoutMode::None ? l : nullptr;
   result.clip = l->hasScrollRect || l->clipToBounds;
   for (auto* c : l->children) {
-    if (!visible(c)) continue;
+    if (!visible(c)) {
+      if (c && result.layout == l && FlowItem(c)) result.children.push_back({c, true});
+      continue;
+    }
     if (design && LayoutWrapper(c)) {
       result.layout = c;
       for (auto* g : c->children)
-        if (visible(g)) result.children.push_back({g, true});
+        if (g && (visible(g) || FlowItem(g))) result.children.push_back({g, true});
     } else if (design && c->name == "__clip" && TransparentWrapper(c) &&
                (!c->hasScrollRect || (c->scrollRect.x == 0 && c->scrollRect.y == 0)) &&
                (c->hasScrollRect || c->clipToBounds || c->mask ||
@@ -151,7 +170,8 @@ void Converter::cull() {
       [&](const Layer* l) -> std::optional<Rect> {
     if (auto it = measured.find(l); it != measured.end()) return it->second;
     measured.emplace(l, std::nullopt);
-    if (!l->styles.empty() || !l->filters.empty() || HasLayer3DTransform(l)) return {};
+    if (l->hasConstraints() || !l->styles.empty() || !l->filters.empty() || HasLayer3DTransform(l))
+      return {};
     if (l->mask) return measured[l] = painted(l->mask);
     if (l->hasScrollRect)
       return measured[l] =
@@ -181,26 +201,55 @@ void Converter::cull() {
     if (box) measured[l] = MapBounds(placement(l), *box);
     return measured[l];
   };
-  for (auto& n : doc.nodes) {
-    if (n->nodeType() != NodeType::Layer) continue;
-    const auto* l = static_cast<const Layer*>(n.get());
-    bool flowParent = l->layout != LayoutMode::None || !Metadata(l, "stack-mode").empty();
-    for (size_t j = 1; j < l->children.size(); ++j) {
-      auto* upper = l->children[j];
+  std::unordered_map<const Layer*, bool> barriers;
+  std::function<bool(const Layer*)> backdrop = [&](const Layer* l) {
+    if (auto it = barriers.find(l); it != barriers.end()) return it->second;
+    barriers[l] = true;  // Cyclic references are indeterminate.
+    if (l->blendMode != BlendMode::Normal ||
+        std::any_of(l->styles.begin(), l->styles.end(),
+                    [](auto* style) { return style->nodeType() == NodeType::BackgroundBlurStyle; }))
+      return true;
+    for (auto* child : l->children)
+      if (visible(child) && backdrop(child)) return true;
+    if (l->composition)
+      for (auto* child : l->composition->layers)
+        if (visible(child) && backdrop(child)) return true;
+    return barriers[l] = false;
+  };
+  std::unordered_set<const Layer*> maskContents;
+  std::vector<const Layer*> pending(masks.begin(), masks.end());
+  while (!pending.empty()) {
+    auto* l = pending.back();
+    pending.pop_back();
+    if (!l || !maskContents.insert(l).second) continue;
+    pending.insert(pending.end(), l->children.begin(), l->children.end());
+    if (l->composition)
+      pending.insert(pending.end(), l->composition->layers.begin(), l->composition->layers.end());
+  }
+  auto siblings = [&](const std::vector<Layer*>& children, const Layer* l) {
+    bool flowParent = l && (l->layout != LayoutMode::None || !Metadata(l, "stack-mode").empty());
+    for (size_t j = 1; j < children.size(); ++j) {
+      auto* upper = children[j];
       const auto m = placement(upper);
       // Axis-aligned reflections, scales and quarter-turns also preserve rectangular coverage.
-      if (!visible(upper) || (flowParent && FlowItem(upper)) ||
-          !((m.b == 0 && m.c == 0) || (m.a == 0 && m.d == 0)))
+      if (!visible(upper) || backdrop(upper) || maskContents.count(upper) ||
+          (flowParent && FlowItem(upper)) || !((m.b == 0 && m.c == 0) || (m.a == 0 && m.d == 0)))
         continue;
       auto cover = Cover(upper);
       if (!cover || cover->isEmpty()) continue;
       auto area = MapBounds(m, *cover);
-      auto clip = l->hasScrollRect ? l->scrollRect : Rect{0, 0, l->width, l->height};
-      bool clipped = (l->hasScrollRect || l->clipToBounds) && clip.width > 0 && clip.height > 0;
-      bool coversViewport = clipped && Contains(area, clip, 0.001f);
-      for (size_t i = 0; i < j; ++i) {
-        auto* lower = l->children[i];
-        if (!visible(lower) || (flowParent && FlowItem(lower))) continue;
+      Rect clip = {};
+      if (l && l->hasScrollRect) clip = l->scrollRect;
+      else if (l && l->clipToBounds)
+        clip = {0, 0, l->width, l->height};
+      bool clipped = clip.width > 0 && clip.height > 0;
+      bool coversViewport = clipped && Covers(area, clip);
+      for (size_t i = j; i > 0; --i) {
+        auto* lower = children[i - 1];
+        if (!visible(lower)) continue;
+        if (backdrop(lower)) break;
+        if (maskContents.count(lower) || lower->hasConstraints() || (flowParent && FlowItem(lower)))
+          continue;
         if (coversViewport) {
           marks.insert(lower);
           continue;
@@ -213,8 +262,17 @@ void Converter::cull() {
                                std::min(Right(box), Right(clip)),
                                std::min(Bottom(box), Bottom(clip)));
         }
-        if (!box.isEmpty() && Contains(area, box, 0.001f)) marks.insert(lower);
+        if (Covers(area, box)) marks.insert(lower);
       }
+    }
+  };
+  if (!design) siblings(doc.layers, nullptr);
+  for (const auto& n : doc.nodes) {
+    if (n->nodeType() == NodeType::Layer) {
+      auto* l = static_cast<const Layer*>(n.get());
+      if (!maskContents.count(l)) siblings(l->children, l);
+    } else if (n->nodeType() == NodeType::Composition) {
+      siblings(static_cast<const Composition*>(n.get())->layers, nullptr);
     }
   }
   occluded = std::move(marks);

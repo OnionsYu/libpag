@@ -62,7 +62,7 @@ const char* Justify(Arrangement value) {
       return "space-evenly";
   }
 }
-Style SizeStyle(const D2CNode& n, bool parentRow) {
+Style SizeStyle(const D2CNode& n, bool parentRow, bool parentStretch) {
   Style css;
   if (n.staticAnchor || !n.flow) {
     if (n.staticAnchor) {
@@ -77,10 +77,19 @@ Style SizeStyle(const D2CNode& n, bool parentRow) {
     if (n.heightType != Sizing::Hug) css["height"] = Pixels(n.box.height);
   } else {
     auto axis = [&](const char* prop, Sizing size, float value, bool main) {
-      if (main && (n.grow || size == Sizing::Fill)) {
-        css["flex"] = "1 1 0";
+      bool width = main == parentRow;
+      auto* layer = n.source;
+      bool native = n.nativeSizing && layer;
+      float percent = layer ? (width ? layer->percentWidth : layer->percentHeight) : NAN;
+      bool specified =
+          layer && (std::isfinite(width ? layer->width : layer->height) || std::isfinite(percent));
+      if (main && ((n.grow > 0 && !(native && specified)) || size == Sizing::Fill)) {
+        css["flex"] = Number(n.grow > 0 ? n.grow : 1, 4) + " 1 0";
         css[std::string("min-") + prop] = "0";
-      } else if (!main && (n.stretch || size == Sizing::Fill))
+      } else if (native && std::isfinite(percent))
+        css[prop] = "round(up," + Number(percent, 4) + "%,1px)";
+      else if (!main && (n.stretch || size == Sizing::Fill ||
+                         (native && !specified && parentStretch && n.kind == Kind::Slot)))
         css["align-self"] = "stretch";
       else if (size == Sizing::Fixed)
         css[prop] = Pixels(value);
@@ -187,8 +196,12 @@ std::string Emitter::font(const TextRun& r) {
   weights[fam].insert(r.weight);
   return "var(--ff-" + key + ")";
 }
-Style Emitter::nodeStyle(const D2CNode& n, bool parentRow, bool image) {
-  auto css = SizeStyle(n, parentRow);
+Style Emitter::nodeStyle(const D2CNode& n, bool parentRow, bool image, bool parentStretch) {
+  auto css = SizeStyle(n, parentRow, parentStretch);
+  if (n.kind == Kind::Slot) {
+    css["pointer-events"] = "none";
+    return css;
+  }
   if (!n.blend.empty()) css["mix-blend-mode"] = n.blend;
   const bool stretch = css.count("align-self") && css.at("align-self") == "stretch";
   bool leaf = n.kind == Kind::Shape || n.kind == Kind::Placeholder;
@@ -208,10 +221,12 @@ Style Emitter::nodeStyle(const D2CNode& n, bool parentRow, bool image) {
   }
   if (n.kind == Kind::Text || n.kind == Kind::Input) {
     css.erase("height");
-    css.erase("width");
+    bool fixedWidth = n.flow && n.nativeSizing && n.source &&
+                      (std::isfinite(n.source->width) || std::isfinite(n.source->percentWidth));
+    if (!fixedWidth) css.erase("width");
     bool fill = css.count("flex") || stretch;
     if (!fill && n.truncate && n.flow) css["max-width"] = "100%";
-    else if (!fill && n.fixedWidth)
+    else if (!fill && n.fixedWidth && !fixedWidth)
       css[n.wrap ? "width" : "min-width"] = Pixels(*n.fixedWidth);
     if (n.kind == Kind::Text) {
       if (n.truncate) {
@@ -253,8 +268,7 @@ Style Emitter::nodeStyle(const D2CNode& n, bool parentRow, bool image) {
     css["transform"] = n.transform;
     css["transform-origin"] = "0 0";
   }
-  if (n.opacity < 0.999f && (n.kind != Kind::Placeholder || image))
-    css["opacity"] = Number(n.opacity, 3);
+  if (n.opacity < 1 && (n.kind != Kind::Placeholder || image)) css["opacity"] = Alpha(n.opacity);
   if (image) {
     switch (n.scaleMode) {
       case ScaleMode::None:

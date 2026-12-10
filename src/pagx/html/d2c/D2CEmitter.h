@@ -76,7 +76,7 @@ class Emitter {
   std::string classFor(const std::string& hint, const Style& style, bool before = false);
   std::string font(const TextRun& run);
   std::string symbol(const SvgContent& svg);
-  Style nodeStyle(const D2CNode& node, bool parentRow, bool image);
+  Style nodeStyle(const D2CNode& node, bool parentRow, bool image, bool parentStretch = false);
   std::string runHTML(const D2CNode& node);
   void emit(const D2CNode& n, const D2CNode& parent, bool relative, bool negativeGap,
             std::string& out);

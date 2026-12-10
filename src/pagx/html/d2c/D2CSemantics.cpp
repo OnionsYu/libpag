@@ -196,6 +196,9 @@ void Annotate(D2CNode& page) {
           } else
             n.role = n.layout ? (n.layout->row ? "row" : "col") : "box";
           break;
+        case Kind::Slot:
+          n.role = "spacer";
+          break;
         case Kind::Input:
           n.role = "input";
           break;

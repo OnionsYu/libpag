@@ -30,7 +30,7 @@ class Image;
 namespace d2c {
 
 using Style = std::map<std::string, std::string>;
-enum class Kind { Box, Text, Input, Shape, Placeholder };
+enum class Kind { Box, Text, Input, Shape, Placeholder, Slot };
 enum class Sizing { Fixed, Hug, Fill };
 
 struct Layout {
@@ -75,7 +75,8 @@ struct D2CNode {
   Sizing widthType = Sizing::Fixed;
   Sizing heightType = Sizing::Fixed;
   bool flow = false;
-  bool grow = false;
+  float grow = 0;
+  bool nativeSizing = false;
   bool stretch = false;
   bool flowText = false;
   bool fits = true;

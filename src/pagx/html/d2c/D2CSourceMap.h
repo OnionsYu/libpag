@@ -23,10 +23,12 @@
 
 namespace pagx::d2c {
 
+class Converter;
+
 // References and owner numbers are local to one exported frame or fragment.
 class SourceMap {
  public:
-  SourceMap(const Layer* frame, const std::vector<Layer*>& roots);
+  SourceMap(const Layer* frame, const std::vector<Layer*>& roots, const Converter& converter);
   std::string attributes(const D2CNode& node, bool placeholder = false);
   const std::string& html() const {
     return records;

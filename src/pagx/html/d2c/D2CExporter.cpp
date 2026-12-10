@@ -73,7 +73,7 @@ struct Session {
                      HTMLD2CFrameReport& stats) {
     auto page = converter->buildPage(f, stats);
     d2c::Assets assets(ctx, options);
-    d2c::SourceMap sources(f.layer, document.layers);
+    d2c::SourceMap sources(f.layer, document.layers, *converter);
     d2c::Emitter emitter(options, stats, assets, sources);
     auto html = emitter.write(page, mode);
     if (!assets.error.empty()) {

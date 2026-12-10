@@ -198,6 +198,39 @@ CLI_TEST(PAGXHTMLD2CTest, BoundPaintSurvivesRoundTripAndStyleOptimization) {
   EXPECT_EQ(css.find("--bad"), std::string::npos);
 }
 
+CLI_TEST(PAGXHTMLD2CTest, VisibilityKeepsLayoutAndBackdropDependencies) {
+  auto doc = pagx::PAGXImporter::FromXML(R"(<pagx width="240" height="100"><Layer
+    data-node-type="15" width="240" height="100" layout="vertical">
+    <Layer width="80" height="20" data-node-type="13"><Text text="First"/></Layer>
+    <Layer id="space" width="20" height="32" alpha="0"/>
+    <Layer visible="false" includeInLayout="false" width="12" height="10"/>
+    <Layer id="last" width="80" height="20" data-node-type="13" alpha="0.00001"><Text text="Last"/></Layer>
+  </Layer></pagx>)");
+  ASSERT_TRUE(doc);
+  doc->applyLayout();
+  pagx::HTMLD2COptions opts;
+  Converter cv(*doc, opts);
+  pagx::HTMLD2CFrameReport report;
+  auto page = cv.buildPage(cv.frames(nullptr).front(), report);
+  ASSERT_EQ(page.children.size(), 3u);
+  EXPECT_TRUE(page.children[1].flow);
+  EXPECT_EQ(page.children[1].box.height, 32);
+  EXPECT_EQ(page.children[2].plainText(), "Last");
+
+  doc = pagx::PAGXImporter::FromXML(R"(<pagx width="200" height="80"><Layer>
+    <Layer id="bottom"><Rectangle position="10,10" size="10,10"/><Fill color="#FF0000"/></Layer>
+    <Layer><Rectangle position="12,12" size="20,20"/><Fill color="#EEEEEE"/><BackgroundBlurStyle blurX="8" blurY="8"/></Layer>
+    <Layer><Rectangle position="10,10" size="20,20"/><Fill color="#334455"/></Layer>
+    <Layer id="fractional" x="40.25"><Rectangle position="10,10" size="20,20"/><Fill color="#FF0000"/></Layer>
+    <Layer x="40.25"><Rectangle position="10,10" size="20,20"/><Fill color="#EEEEEE"/></Layer>
+    </Layer></pagx>)");
+  ASSERT_TRUE(doc);
+  doc->applyLayout();
+  Converter proof(*doc, opts);
+  EXPECT_TRUE(proof.visible(doc->findNode<pagx::Layer>("bottom")));
+  EXPECT_TRUE(proof.visible(doc->findNode<pagx::Layer>("fractional")));
+}
+
 CLI_TEST(PAGXHTMLD2CTest, FileNamesAndSingleFrameSelection) {
   auto doc = pagx::PAGXImporter::FromXML(R"(<pagx width="800" height="400">
     <Layer name="Board/A" data-node-type="15" width="750" height="400"/>
