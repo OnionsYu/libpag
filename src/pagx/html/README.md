@@ -1,6 +1,6 @@
 # `HTMLExporter` 执行流程详解与架构图
 
-`pagx export --format html` 默认使用本文描述的高保真路径。设计稿可通过 `--html-profile d2c` 导出带语义标签、可重排文案和资源占位的响应式 HTML。C++ 调用方通过 `HTMLExporter::ToD2CHTML`、`ToD2CFiles`、`ToD2CData` 分别获取字符串、画板文件和内存 ZIP。[D2C 执行流程、选项与实稿验收](src/pagx/html/d2c/README.md)
+`pagx export --format html` 默认使用本文描述的高保真路径。设计稿可通过 `--html-profile d2c` 导出带语义标签、可重排文案和资源占位的响应式 HTML。C++ 调用方通过 `HTMLExporter::ToD2CHTML`、`ToD2CFiles`、`ToD2CData` 分别获取字符串、画板文件和内存 ZIP。[D2C 执行流程、选项与实稿验收](d2c/README.md)
 
 ## 1. 模块定位与核心设计目标
 

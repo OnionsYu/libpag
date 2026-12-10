@@ -275,19 +275,21 @@ flowchart LR
 
 ## 5. 常用命令行参数速查
 
+以下示例从仓库根目录运行，需要在脚本同目录提供 `_contract.mjs`。使用仓库现有文件复现的步骤见[实稿参考基线](../../src/pagx/html/d2c/README.md#5-实稿参考基线)。
+
 ```bash
 # 1. 默认转译（输出至 <项目根>/.d2c/assets/<同名>.html，自动根据画板宽度选择 rem 或 scale）
-node pagx2html.mjs 落地页@1x.pagx
+node tools/pagx2html/pagx2html.mjs 落地页@1x.pagx
 
 # 2. 指定输出路径并打印详细转译诊断报告
-node pagx2html.mjs in.pagx -o out.html --report
+node tools/pagx2html/pagx2html.mjs in.pagx -o out.html --report
 
 # 3. 多画板文件中仅转译指定名称的画板
-node pagx2html.mjs in.pagx --frame 落地页
+node tools/pagx2html/pagx2html.mjs in.pagx --frame 落地页
 
 # 4. 将小尺寸纯矢量图标直接转为内联 SVG 精灵图 + 自动接入 Google Fonts + 强制 scale 适配
-node pagx2html.mjs in.pagx --svg-icons --webfont google --fit scale
+node tools/pagx2html/pagx2html.mjs in.pagx --svg-icons --webfont google --fit scale
 
 # 5. 关联本地哈希图片目录 + 输出复用组件 <template> + 保留调试图层名属性 data-name
-node pagx2html.mjs in.pagx --assets ./images --templates --names
+node tools/pagx2html/pagx2html.mjs in.pagx --assets ./images --templates --names
 ```

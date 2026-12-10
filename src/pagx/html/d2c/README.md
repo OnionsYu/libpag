@@ -1,6 +1,6 @@
 # HTMLExporter 原生 D2C 模块
 
-`src/pagx/html/d2c/` 将内存中的 `PAGXDocument` 转换为可编辑的响应式 HTML。C++ 实现沿用 MJS 的选板、节点模型、布局推断、语义标注、样式去重与资源占位契约。第 5 节列出 MJS 参考基线，第 6 节给出原生验收结果和复现方法。[脚本源码](../../../../pagx2html.mjs) · [脚本流程说明](../../../../pagx2html.md)
+`src/pagx/html/d2c/` 将内存中的 `PAGXDocument` 转换为可编辑的响应式 HTML。C++ 实现沿用 MJS 的选板、节点模型、布局推断、语义标注、样式去重与资源占位契约。第 5 节列出 MJS 参考基线，第 6 节给出原生验收结果和复现方法。[脚本源码](../../../../tools/pagx2html/pagx2html.mjs) · [脚本流程说明](../../../../tools/pagx2html/README.md)
 
 ## 1. 接入 HTML exporter
 
@@ -68,7 +68,7 @@ flowchart LR
 3. **子树构建。** 按 MJS 顺序处理文本、蒙版组、无文本图形或面板、插画、透明包装、普通容器。对 `__layout`、`__clip`、`__masked_by*`、`__wrap_row*` 和 `__slot` 同时核对结构或对应元数据。只在能保留裁剪、变换、透明度、绘制顺序及组件身份时展开或折叠。`scrollRect` 携带的原点参与内容偏移，深层越界也要保留裁剪。引用合成按实例处理，以当前递归路径判环，重复使用同一合成的兄弟都可输出。无法用 CSS 表达的图形进入 SVG 或资源占位并记录原因。混合文本与图形的原生 Layer 保留其背景、合成、子层、前景的绘制顺序。
 4. **布局与文案。** 优先采用显式横纵布局和有效辅助层。设计稿中 `stack-positioning` 优先于 `includeInLayout`，冲突进入报告。无布局容器先吸收满足条件的底层背景，再沿 Y、X 投影切分行列。切分须保留重叠内容的先后关系。不可分的区块保留局部层叠或绝对坐标，满足底部文本锚定条件时允许撑高。裁剪窗保持设计高度。负 gap 用后续流内兄弟的负 margin 表达。文本内容取 `Text::text`，保留富文本、显式换行及省略号。由 `GlyphRun` 恢复行界只在能对应原文字符边界时执行，连字、emoji 或多个 glyph 对一个字符时保留原文交给浏览器换行。
 5. **语义与样式。** `annotate` 使用位置、结构、文本、字号及字重判定 HTML 标签，按钮内文使用 `span`，可识别输入保留 `label/input` 与 placeholder。`role` 和 `hint` 用于类名。发射器以规范化属性键值作为去重签名，按首次遇见的顺序分配类名。复现脚本的高频颜色变量（至少三次）、字体变量、重复组件模板及按 viewBox 和内容去重的 SVG 符号。几何计算保留精度，到 CSS 序列化时按脚本的 `fmt/px` 规则舍入。
-6. **资源与下游契约。** 优先消费 `Image::data`（含调用方 `loadFileDataMap` 提供的字节），其次解析可读本地图片及显式 `assets` 目录中的哈希文件。`FromFile` 已处理输入文件相对路径，内存文档可显式给出资源基目录。对已确认可用的图片复用 `GetImageSrc`、MIME 检测和 `HTMLWriterContext::writeResource`。需要保留裁剪或组合效果的资源以整个节点为单位。未解析的哈希、待导出的复杂图形输出 `.ph` 及 `.ph-img/.ph-icon`、`data-ph`、可用的 `data-src`。有源 ID 时输出 `data-node-id` 和 `data-export="png|svg"`。`__slot` 按脚本规则找到实际可导出的子 ID。无 ID 的内容保留占位尺寸并记入报告。有组件标识的幸存节点输出 `data-comp-id` 及可用的 `data-comp-name`，独立于调试选项 `names`。源图缺失产生占位，已选资源无法交付则返回写入错误。[脚本发射契约](../../../../pagx2html.mjs#L2375)
+6. **资源与下游契约。** 优先消费 `Image::data`（含调用方 `loadFileDataMap` 提供的字节），其次解析可读本地图片及显式 `assets` 目录中的哈希文件。`FromFile` 已处理输入文件相对路径，内存文档可显式给出资源基目录。对已确认可用的图片复用 `GetImageSrc`、MIME 检测和 `HTMLWriterContext::writeResource`。需要保留裁剪或组合效果的资源以整个节点为单位。未解析的哈希、待导出的复杂图形输出 `.ph` 及 `.ph-img/.ph-icon`、`data-ph`、可用的 `data-src`。有源 ID 时输出 `data-node-id` 和 `data-export="png|svg"`。`__slot` 按脚本规则找到实际可导出的子 ID。无 ID 的内容保留占位尺寸并记入报告。有组件标识的幸存节点输出 `data-comp-id` 及可用的 `data-comp-name`，独立于调试选项 `names`。源图缺失产生占位，已选资源无法交付则返回写入错误。[脚本发射契约](../../../../tools/pagx2html/pagx2html.mjs#L2375)
 7. **视口与片段。** 整页支持 `auto/rem/vw/scale/zoom/none`。auto 按选中画板宽度取值，宽度 ≤ 750 走 rem，其余走 scale。Fragment 的 reset、CSS 变量、SVG ID 和缩放目标限制在片段根内，默认作用域由内容决定，同一片段在同页重复使用时给每份传不同的 `scopeId`。片段的 rem 等比换算使用局部长度变量，scale/zoom 测量嵌入容器，在与整页相同的可用宽度下得到相同几何。D2C 的响应式样式由 emitter 一次生成。
 
 ## 5. 实稿参考基线
@@ -90,7 +90,7 @@ flowchart LR
 
 只有“已登录”和“落地页@1x”含 `node-type=15`。后者的文档尺寸为 6310 × 18886，实际选中的“落地页”画板为 1920 × 3997。“角色分配弹窗”实际选中名为 `__clip` 的层。10 张实稿在 auto 下全选 scale。原始文档共含 260 个 `Image`，来源全部为 `hash:`。未提供资源目录时默认输出共 664 个占位，包含位图、图标及效果层。报告还记录了 2405 处流式定位标记冲突。第二轮共生成 334 个 SVG 符号和 44 个模板。
 
-复现时使用仓库版本 `f3b5c14be` 的 `pagx2html.mjs`。该版本导入的同目录 `_contract.mjs` 未随仓库提供。以下命令在临时目录运行脚本原件的副本，两项默认输出路径函数只作导入占位，调用即报错。显式传入 `-o` 的两轮均未调用它们。从仓库根目录执行
+实稿基线使用 `f3b5c14be` 引入的脚本，现位于 `tools/pagx2html/pagx2html.mjs`。该版本导入的同目录 `_contract.mjs` 未随仓库提供。以下命令在临时目录运行脚本原件的副本，两项默认输出路径函数只作导入占位，调用即报错。显式传入 `-o` 的两轮均未调用它们。从仓库根目录执行
 
 ```sh
 (
@@ -98,7 +98,7 @@ flowchart LR
   corpus="${PAGX_TEST_DIR:-/Users/yucong/Downloads/pagxtest}"
   work="$(mktemp -d /tmp/pagx-d2c.XXXXXXXX)"
   work="$(cd "$work" && pwd -P)"
-  cp pagx2html.mjs "$work/"
+  cp tools/pagx2html/pagx2html.mjs "$work/"
   cat > "$work/_contract.mjs" <<'JS'
 export function ensureD2cPath() { throw new Error('Pass an explicit -o'); }
 export const displayPath = ensureD2cPath;
