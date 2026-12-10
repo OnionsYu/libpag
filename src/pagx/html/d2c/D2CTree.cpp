@@ -140,6 +140,7 @@ D2CNode Collapse(D2CNode n) {
   if (c.component.empty()) {
     c.component = n.component;
     c.componentName = n.componentName;
+    c.componentSource = n.componentSource;
   }
   if (n.widthType != Sizing::Hug) c.widthType = n.widthType;
   if (n.heightType != Sizing::Hug) c.heightType = n.heightType;
@@ -166,7 +167,10 @@ bool ExportId(const std::string& id) {
 D2CNode Converter::base(const Layer* l, Kind kind, bool flow, Point offset) {
   D2CNode n;
   n.name = l->name;
-  n.sourceId = l->id;
+  n.source = l;
+  n.instances = instances;
+  auto id = l->customData.find("node-id");
+  n.sourceId = id == l->customData.end() ? l->id : id->second;
   n.kind = kind;
   n.flow = flow;
   if (l->id.size() >= 6 && l->id.compare(l->id.size() - 6, 6, "__slot") == 0) {
@@ -188,7 +192,11 @@ D2CNode Converter::base(const Layer* l, Kind kind, bool flow, Point offset) {
       blend && l->blendMode != BlendMode::Normal)
     n.blend = blend;
   n.component = Metadata(l, "component-id");
-  if (!n.component.empty()) n.componentName = n.name;
+  if (!n.component.empty()) {
+    n.componentSource = l;
+    auto name = l->customData.find("component-name");
+    n.componentName = name == l->customData.end() ? n.name : name->second;
+  }
   auto po = ParseFloatList(Metadata(l, "page-offset"));
   if (po.size() == 2) n.pageOffset = Point{po[0], po[1]};
   return n;
@@ -403,7 +411,9 @@ void Converter::buildPaintPhase(std::vector<D2CNode>& out, const Layer* l, Layer
   view->name = l->name;
   view->id = l->id;
   view->contents = std::move(selected);
+  auto first = out.size();
   build(out, view, false, offset, parentWidth);
+  for (size_t i = first; i < out.size(); ++i) out[i].source = l;
 }
 void Converter::build(std::vector<D2CNode>& out, const Layer* l, bool flow, Point offset,
                       float pw) {
@@ -523,7 +533,9 @@ void Converter::build(std::vector<D2CNode>& out, const Layer* l, bool flow, Poin
     buildPaintPhase(n.children, l, LayerPlacement::Background, childOffset, n.box.width);
   if (expandComposition) {
     // The instance owns positioning. Its referenced layers retain their composition-local coordinates.
+    instances.push_back(l);
     for (auto* c : l->composition->layers) build(n.children, c, false, childOffset, n.box.width);
+    instances.pop_back();
   }
   if (ownText && !splitPaint) {
     auto t = base(l, Kind::Text, false, {});
@@ -575,9 +587,12 @@ D2CNode Converter::buildPage(const Frame& frame, HTMLD2CFrameReport& report) {
   Point offset = {-frame.bounds.x, -frame.bounds.y};
   if (frame.layer) {
     auto* l = frame.layer;
-    page.component = Metadata(l, "component-id");
-    if (!page.component.empty()) page.componentName = l->name;
-    page.pageOffset = base(l, Kind::Box, false, {}).pageOffset;
+    auto source = base(l, Kind::Box, false, {});
+    page.source = l;
+    page.component = source.component;
+    page.componentSource = source.componentSource;
+    page.componentName = source.componentName;
+    page.pageOffset = source.pageOffset;
     auto& ex = expand(l);
     page.paint = paint(l, frame.bounds, false);
     if (ex.layout) page.layout = ReadLayout(ex.layout);

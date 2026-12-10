@@ -61,6 +61,9 @@ struct SvgContent {
 struct D2CNode {
   Kind kind = Kind::Box;
   std::string name = {};
+  const Layer* source = nullptr;
+  const Layer* componentSource = nullptr;
+  std::vector<const Layer*> instances = {};
   std::string sourceId = {};
   std::string component = {};
   std::string componentName = {};

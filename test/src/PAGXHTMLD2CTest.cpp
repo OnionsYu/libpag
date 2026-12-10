@@ -148,6 +148,33 @@ CLI_TEST(PAGXHTMLD2CTest, SharedCompositionRetainsBothTextInstances) {
   visit(page);
   EXPECT_EQ(matches, 2u);
 }
+CLI_TEST(PAGXHTMLD2CTest, DesignIdentitySurvivesFoldingAndSharedDefinitions) {
+  auto doc = pagx::PAGXImporter::FromXML(R"(<pagx width="320" height="100"><Resources>
+    <Composition id="shared" width="80" height="20"><Layer id="label" name="Label">
+      <Text text="Brand"/><Fill id="ink" color="#334455"/></Layer></Composition></Resources>
+    <Layer id="instanceA" name="First" composition="@shared" width="80" height="20"
+      data-component-id="master" data-component-name="Original" data-component-properties=""/>
+    <Layer id="instanceB" x="100" width="80" height="20" composition="@shared"/>
+    <Layer id="invisible" visible="false" composition="@shared"/></pagx>)");
+  ASSERT_TRUE(doc);
+  std::string error;
+  auto html = pagx::HTMLExporter::ToD2CHTML(*doc, ProjectPath::Absolute("test/out/D2CAssets"), pagx::HTMLOutputMode::Fragment, {}, nullptr, &error);
+  ASSERT_FALSE(html.empty()) << error;
+  auto at = html.find("<template data-pagx-source-map");
+  ASSERT_NE(at, std::string::npos);
+  auto live = html.substr(0, at);
+  auto graph = html.substr(at);
+  EXPECT_NE(live.find("data-node-id=\"label\""), std::string::npos);
+  EXPECT_NE(live.find("data-comp-name=\"Original\""), std::string::npos);
+  EXPECT_NE(live.find("data-component-properties=\"\""), std::string::npos);
+  EXPECT_EQ(live.find("data-node-id=\"invisible\""), std::string::npos);
+  EXPECT_NE(graph.find("data-node-id=\"invisible\""), std::string::npos);
+  EXPECT_NE(graph.find("data-node-id=\"ink\""), std::string::npos);
+  auto shared = graph.find("data-node-id=\"shared\"");
+  ASSERT_NE(shared, std::string::npos);
+  EXPECT_EQ(graph.find("data-node-id=\"shared\"", shared + 1), std::string::npos);
+}
+
 CLI_TEST(PAGXHTMLD2CTest, FileNamesAndSingleFrameSelection) {
   auto doc = pagx::PAGXImporter::FromXML(R"(<pagx width="800" height="400">
     <Layer name="Board/A" data-node-type="15" width="750" height="400"/>

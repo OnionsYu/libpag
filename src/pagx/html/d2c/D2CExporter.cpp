@@ -35,6 +35,7 @@ bool Fail(std::string* error, const std::string& message) {
   return false;
 }
 struct Session {
+  const PAGXDocument& document;
   const HTMLD2COptions& options;
   HTMLD2CReport* report;
   std::string* error;
@@ -72,7 +73,8 @@ struct Session {
                      HTMLD2CFrameReport& stats) {
     auto page = converter->buildPage(f, stats);
     d2c::Assets assets(ctx, options);
-    d2c::Emitter emitter(options, stats, assets);
+    d2c::SourceMap sources(f.layer, document.layers);
+    d2c::Emitter emitter(options, stats, assets, sources);
     auto html = emitter.write(page, mode);
     if (!assets.error.empty()) {
       Fail(error, "frame '" + f.name + "': " + assets.error);
@@ -156,7 +158,7 @@ bool Publish(const fs::path& path, std::string_view content, std::string* error)
 std::string HTMLExporter::ToD2CHTML(PAGXDocument& doc, const std::string& dir, HTMLOutputMode mode,
                                     const HTMLD2COptions& options, HTMLD2CReport* report,
                                     std::string* error) {
-  Session session{options, report, error};
+  Session session{doc, options, report, error};
   if (!session.open(doc, true)) return {};
   HTMLWriterContext ctx;
   if (!DiskContext(ctx, dir, error)) return {};
@@ -169,7 +171,7 @@ bool HTMLExporter::ToD2CFiles(PAGXDocument& doc, const std::string& filePath,
                               const HTMLD2COptions& options, std::vector<std::string>* writtenFiles,
                               HTMLD2CReport* report, std::string* error) {
   if (writtenFiles) writtenFiles->clear();
-  Session session{options, report, error};
+  Session session{doc, options, report, error};
   if (!session.open(doc, false)) return false;
   fs::path requested(filePath);
   if (requested.stem().empty() || requested.filename() == "." || requested.filename() == "..")
@@ -194,7 +196,7 @@ bool HTMLExporter::ToD2CFiles(PAGXDocument& doc, const std::string& filePath,
 std::shared_ptr<Data> HTMLExporter::ToD2CData(PAGXDocument& doc, const HTMLD2COptions& options,
                                               HTMLD2CReport* report, std::string* error) {
 #if defined(PAG_BUILD_HTML) || defined(PAG_BUILD_PPT)
-  Session session{options, report, error};
+  Session session{doc, options, report, error};
   if (!session.open(doc, true)) return nullptr;
   MemZipWriter zip;
   HTMLWriterContext ctx;

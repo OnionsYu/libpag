@@ -22,6 +22,7 @@
 #include <string_view>
 #include "pagx/HTMLExporter.h"
 #include "pagx/html/d2c/D2CConverter.h"
+#include "pagx/html/d2c/D2CSourceMap.h"
 
 namespace pagx {
 class HTMLWriterContext;
@@ -45,8 +46,8 @@ class Assets {
 
 class Emitter {
  public:
-  Emitter(const HTMLD2COptions& options, HTMLD2CFrameReport& report, Assets& assets)
-      : options(options), report(report), assets(assets) {
+  Emitter(const HTMLD2COptions& options, HTMLD2CFrameReport& report, Assets& assets, SourceMap& sources)
+      : options(options), report(report), assets(assets), sources(sources) {
   }
   std::string write(const D2CNode& page, HTMLOutputMode mode);
 
@@ -54,6 +55,7 @@ class Emitter {
   const HTMLD2COptions& options;
   HTMLD2CFrameReport& report;
   Assets& assets;
+  SourceMap& sources;
   std::optional<Point> origin = {};
   std::string dominant = {};
   std::map<std::string, std::string> fonts = {};

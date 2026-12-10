@@ -204,7 +204,7 @@ void Emitter::emit(const D2CNode& n, const D2CNode& parent, bool relative, bool 
       if (tag.empty()) tag = "div";
       if (tag == "button") attrs += Attr("type", "button");
       if (options.names) {
-        attrs += Attr("data-name", n.name);
+        if (!n.source) attrs += Attr("data-name", n.name);
         if (origin && n.pageOffset)
           attrs += Attr("data-po", Number(n.pageOffset->x - origin->x) + "," +
                                        Number(n.pageOffset->y - origin->y));
@@ -236,14 +236,14 @@ void Emitter::emit(const D2CNode& n, const D2CNode& parent, bool relative, bool 
         attrs += Attr("data-ph", n.name);
         if (n.image && !n.image->filePath.empty()) attrs += Attr("data-src", n.image->filePath);
         if (!n.sourceId.empty())
-          attrs += Attr("data-node-id", n.sourceId) +
-                   Attr("data-export", n.largeImage || n.image ? "png" : "svg");
+          attrs += Attr("data-export", n.largeImage || n.image ? "png" : "svg");
         else
           report.diagnostics.push_back("placeholder without source id: " + n.name);
         ++report.placeholders;
       }
       break;
   }
+  attrs += sources.attributes(n, n.kind == Kind::Placeholder && !n.svg && url.empty());
   ++report.tags[tag];
   out += "<" + tag + Attr("class", name) + attrs + ">";
   if (n.kind == Kind::Box && !n.children.empty()) {
@@ -277,7 +277,7 @@ std::string Emitter::write(const D2CNode& page, HTMLOutputMode mode) {
   std::string body = "<div class=\"page\"";
   if (!page.component.empty())
     body += Attr("data-comp-id", page.component) + Attr("data-comp-name", page.componentName);
-  body += ">\n";
+  body += sources.attributes(page) + ">\n";
   emitChildren(page, body);
   body += "</div>\n";
   if (!dominant.empty())
@@ -287,7 +287,7 @@ std::string Emitter::write(const D2CNode& page, HTMLOutputMode mode) {
         break;
       }
   if (report.fit == HTMLD2CFit::Scale) body = "<div class=\"page-wrap\">\n" + body + "</div>\n";
-  body += templates + FitScript(report.fit, page.box.width, fragment);
+  body += templates + sources.html() + FitScript(report.fit, page.box.width, fragment);
   auto id = options.scopeId;
   if (fragment && id.empty()) {
     id = "p" + StableId(sprite + body + stylesheet(root, "", page.box.width));

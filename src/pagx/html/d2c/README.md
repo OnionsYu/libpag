@@ -164,3 +164,9 @@ JS
 ```
 
 `comparison/summary.json` 汇总每页每个视口的差异。与基线选板不同、文案缺失或新增、图片与 SVG 引用失效会让对照命令失败。每例 JSON 另保留布局、层级与样式差异，供核对新实稿。
+
+### 设计节点来源（#4908）
+
+每个导出画板附带一个不参与布局的 `<template data-pagx-source-map>`。从模板的直接子元素读取根引用与定义，按定义里的 `data-pagx-source-ref` 子元素顺序遍历子层。`data-pagx-composition-ref` 和 `data-pagx-mask-ref` 指向引用合成与蒙版。共享定义只存一次，有环时按定义编号去重。定义保留设计方提供的 `data-node-id`、`data-name`、`data-node-type` 和自定义字段。没有设计字段时采用 PAGX 层的 id、name 和节点类型，缺失的 ID 留空缺。带标识或元数据的绘制元素列在所属层定义内。折叠、资源合并和过滤之后均可从图中读取原始层级。
+
+可见元素通过 `data-pagx-source-ref` 关联定义，`data-pagx-owner` 标识该画板内的输出出现位置，`data-pagx-instance-path` 按外到内记录展开合成的实例。组件的实例层名称见 `data-name`，主组件名称见 `data-component-name`，属性取值见 `data-component-properties`。折叠到子元素上的组件可通过 `data-pagx-component-ref` 找到原实例。回填图片时读取占位上的 `data-node-id` 和 `data-export`，原始插槽标识从其来源定义读取。源码映射在默认 HTML、片段和 ZIP 中均可用。

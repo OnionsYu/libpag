@@ -100,6 +100,7 @@ class Converter {
   std::unordered_map<const Layer*, Rect> extents = {};
   std::unordered_map<const Layer*, Stats> statistics = {};
   std::unordered_set<const Layer*> building = {};
+  std::vector<const Layer*> instances = {};
   std::shared_ptr<PAGXDocument> paintScopes = {};
   HTMLD2CFrameReport* diagnostics = nullptr;
   Stats stats(const Layer* layer);
