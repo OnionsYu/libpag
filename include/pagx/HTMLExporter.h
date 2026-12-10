@@ -20,6 +20,7 @@
 
 #include <memory>
 #include <string>
+#include "pagx/HTMLD2COptions.h"
 #include "pagx/PAGXDocument.h"
 #include "pagx/types/Data.h"
 
@@ -185,6 +186,24 @@ class HTMLExporter {
    */
   static std::shared_ptr<Data> ToData(PAGXDocument& document, const Options& options = {},
                                       std::string* errorMsg = nullptr);
+
+  /// Generates editable, responsive HTML for one design frame. resourceDir must be absolute.
+  static std::string ToD2CHTML(PAGXDocument& document, const std::string& resourceDir,
+                               HTMLOutputMode mode = HTMLOutputMode::Fragment,
+                               const HTMLD2COptions& options = {}, HTMLD2CReport* report = nullptr,
+                               std::string* errorMsg = nullptr);
+
+  /// Writes one document per matching frame. writtenFiles receives completed pages in scene order,
+  /// including pages already published when a later frame fails.
+  static bool ToD2CFiles(PAGXDocument& document, const std::string& filePath,
+                         const HTMLD2COptions& options = {},
+                         std::vector<std::string>* writtenFiles = nullptr,
+                         HTMLD2CReport* report = nullptr, std::string* errorMsg = nullptr);
+
+  /// Returns one complete D2C page and its resources as an in-memory ZIP.
+  static std::shared_ptr<Data> ToD2CData(PAGXDocument& document, const HTMLD2COptions& options = {},
+                                         HTMLD2CReport* report = nullptr,
+                                         std::string* errorMsg = nullptr);
 };
 
 }  // namespace pagx

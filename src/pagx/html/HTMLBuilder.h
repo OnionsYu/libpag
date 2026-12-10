@@ -235,6 +235,7 @@ class HTMLBuilder {
     _buf += '\n';
   }
 
+ public:
   static std::string EscapeAttr(const std::string& s) {
     std::string r;
     r.reserve(s.size());

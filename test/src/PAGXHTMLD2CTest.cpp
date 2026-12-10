@@ -16,9 +16,15 @@
 //
 /////////////////////////////////////////////////////////////////////////////////////////////////
 
+#include <filesystem>
+#include <fstream>
 #include "base/PAGTest.h"
+#include "pagx/HTMLExporter.h"
 #include "pagx/PAGXImporter.h"
 #include "pagx/html/d2c/D2CConverter.h"
+#include "utils/PAGXImageTestUtils.h"
+#include "utils/ProjectPath.h"
+#include "utils/ZipTestUtils.h"
 
 namespace pag {
 using namespace pagx::d2c;
@@ -137,5 +143,101 @@ CLI_TEST(PAGXHTMLD2CTest, SharedCompositionRetainsBothTextInstances) {
   };
   visit(page);
   EXPECT_EQ(matches, 2u);
+}
+CLI_TEST(PAGXHTMLD2CTest, FileNamesAndSingleFrameSelection) {
+  auto doc = pagx::PAGXImporter::FromXML(R"(<pagx width="800" height="400">
+    <Layer name="Board/A" data-node-type="15" width="750" height="400"/>
+    <Layer name="Board:A" data-node-type="15" width="751" height="400"/></pagx>)");
+  ASSERT_TRUE(doc);
+  const auto dir = ProjectPath::Absolute("test/out/D2CSelection");
+  pagx::HTMLD2COptions opts;
+  pagx::HTMLD2CReport report;
+  std::string error;
+  auto fragment = [&]() {
+    return pagx::HTMLExporter::ToD2CHTML(*doc, dir, pagx::HTMLOutputMode::Fragment, opts, &report,
+                                         &error);
+  };
+  EXPECT_TRUE(fragment().empty());
+  EXPECT_NE(error.find("2='Board:A'"), std::string::npos);
+  std::vector<std::string> paths;
+  ASSERT_TRUE(pagx::HTMLExporter::ToD2CFiles(*doc, dir + "/p.html", opts, &paths, &report, &error))
+      << error;
+  ASSERT_EQ(paths.size(), 2u);
+  ASSERT_EQ(report.frames.size(), 2u);
+  EXPECT_NE(paths[0], paths[1]);
+  EXPECT_TRUE(std::filesystem::is_regular_file(paths[1]));
+  EXPECT_EQ(report.frames[0].fit, pagx::HTMLD2CFit::Rem);
+  EXPECT_EQ(report.frames[1].fit, pagx::HTMLD2CFit::Scale);
+  opts.frameIndex = 1;
+  opts.scopeId = "widgetA";
+  auto html = fragment();
+  ASSERT_FALSE(html.empty()) << error;
+  EXPECT_NE(html.find("[data-pagx-d2c=\"widgetA\"] .page"), std::string::npos);
+  EXPECT_NE(html.find("100cqw"), std::string::npos);
+  EXPECT_EQ(html.find("html{"), std::string::npos);
+  EXPECT_EQ(fragment(), html);
+  opts.frameName = "missing";
+  EXPECT_TRUE(fragment().empty());
+  EXPECT_FALSE(error.empty());
+}
+CLI_TEST(PAGXHTMLD2CTest, MissingHashAndEmbeddedZipResource) {
+  auto doc = pagx::PAGXImporter::FromXML(R"(<pagx width="300" height="150"><Resources>
+    <Image id="pic" source="hash:abcdef12"/></Resources><Layer id="2:3" name="photo" width="32" height="32" data-component-id="cover">
+    <Rectangle size="32,32" position="16,16"/><Fill><ImagePattern image="@pic"/></Fill></Layer></pagx>)");
+  ASSERT_TRUE(doc);
+  pagx::HTMLD2CReport report;
+  std::string error;
+  std::unordered_map<std::string, std::string> entries;
+  auto archive = [&]() {
+    entries.clear();
+    auto data = pagx::HTMLExporter::ToD2CData(*doc, {}, &report, &error);
+    return data && ExtractZipEntries(data.get(), &entries, &error);
+  };
+  ASSERT_TRUE(archive()) << error;
+  auto html = entries.at("index.html");
+  EXPECT_NE(html.find("data-node-id=\"2:3\""), std::string::npos);
+  EXPECT_NE(html.find("data-src=\"hash:abcdef12\""), std::string::npos);
+  EXPECT_NE(html.find("data-comp-id=\"cover\""), std::string::npos);
+  EXPECT_EQ(entries.size(), 1u);
+  auto* input = MakeTestPNGImage(doc.get());
+  ASSERT_TRUE(doc->loadFileData("hash:abcdef12", input->data));
+  ASSERT_TRUE(archive()) << error;
+  ASSERT_EQ(entries.size(), 2u);
+  for (auto& kv : entries)
+    if (kv.first != "index.html") {
+      EXPECT_EQ(kv.first.find("assets/"), 0u);
+      EXPECT_NE(entries.at("index.html").find("src=\"" + kv.first + "\""), std::string::npos);
+      EXPECT_EQ(kv.second.size(), input->data->size());
+    }
+  EXPECT_EQ(report.frames.front().placeholders, 0u);
+}
+
+CLI_TEST(PAGXHTMLD2CTest, LocalAssetAndFailedPublication) {
+  namespace fs = std::filesystem;
+  auto doc = pagx::PAGXImporter::FromXML(
+      R"(<pagx width="400" height="300"><Resources><Image id="file" source="hash:abcd1234"/>
+    </Resources><Layer width="80" height="64"><Rectangle size="80,64"/><Fill><ImagePattern image="@file"/></Fill></Layer></pagx>)");
+  ASSERT_TRUE(doc);
+  fs::path dir = ProjectPath::Absolute("test/out/D2CAssets");
+  fs::create_directories(dir / "original");
+  auto bytes = MakeTestPNGImage(doc.get())->data;
+  std::ofstream image(dir / "original" / "ABCD1234.png", std::ios::binary);
+  image.write(reinterpret_cast<const char*>(bytes->bytes()), bytes->size());
+  image.close();
+  pagx::HTMLD2COptions opts;
+  opts.assetsDirectory = (dir / "original").string();
+  std::string error;
+  pagx::HTMLD2CReport report;
+  auto exportTo = [&](fs::path path) {
+    return pagx::HTMLExporter::ToD2CHTML(*doc, path.string(), pagx::HTMLOutputMode::FullDocument,
+                                         opts, &report, &error);
+  };
+  auto html = exportTo(dir / "page #");
+  ASSERT_NE(html.find("<img "), std::string::npos) << error;
+  EXPECT_NE(html.find("src=\"page%20%23/"), std::string::npos);
+  std::ofstream(dir / "occupied") << "existing";
+  EXPECT_TRUE(exportTo(dir / "occupied").empty());
+  EXPECT_FALSE(error.empty());
+  EXPECT_TRUE(report.frames.empty());
 }
 }  // namespace pag

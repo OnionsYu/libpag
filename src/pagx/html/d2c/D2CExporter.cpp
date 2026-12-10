@@ -1,0 +1,215 @@
+/////////////////////////////////////////////////////////////////////////////////////////////////
+//
+//  Tencent is pleased to support the open source community by making libpag available.
+//
+//  Copyright (C) 2026 Tencent. All rights reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file
+//  except in compliance with the License. You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  unless required by applicable law or agreed to in writing, software distributed under the
+//  license is distributed on an "as is" basis, without warranties or conditions of any kind,
+//  either express or implied. see the license for the specific language governing permissions
+//  and limitations under the license.
+//
+/////////////////////////////////////////////////////////////////////////////////////////////////
+
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+#include <regex>
+#include "pagx/html/HTMLWriter.h"
+#include "pagx/html/d2c/D2CEmitter.h"
+#if defined(PAG_BUILD_HTML) || defined(PAG_BUILD_PPT)
+#include "pagx/utils/MemZipWriter.h"
+#endif
+
+namespace pagx {
+namespace {
+namespace fs = std::filesystem;
+using d2c::Frame;
+bool Fail(std::string* error, const std::string& message) {
+  if (error) *error = message;
+  return false;
+}
+struct Session {
+  const HTMLD2COptions& options;
+  HTMLD2CReport* report;
+  std::string* error;
+  std::optional<d2c::Converter> converter = {};
+  std::vector<Frame> frames = {};
+
+  bool open(PAGXDocument& doc, bool single) {
+    if (error) error->clear();
+    if (report) *report = {};
+    if (!std::isfinite(options.iconMax) || options.iconMax <= 0)
+      return Fail(error, "iconMax must be positive and finite");
+    static const std::regex scope("[A-Za-z_][A-Za-z0-9_-]*");
+    if (!options.scopeId.empty() && !std::regex_match(options.scopeId, scope))
+      return Fail(error, "invalid D2C scopeId");
+    static const std::regex cssURL(R"re(https?://[^\s<>"']+)re");
+    if (!options.fontCSS.empty() && !std::regex_match(options.fontCSS, cssURL))
+      return Fail(error, "fontCSS must be an HTTP(S) stylesheet URL");
+    if (!PrepareHTMLDocument(doc))
+      return Fail(error, "document layout failed or external imports are unresolved");
+    converter.emplace(doc, options);
+    frames = converter->frames(error);
+    if (report) {
+      report->positioningConflicts = converter->conflicts;
+      report->occluded = converter->occludedCount();
+    }
+    if (frames.empty()) return false;
+    if (single && frames.size() > 1) {
+      std::string message = "select one D2C frame by name or one-based index:";
+      for (auto& f : frames) message += " " + std::to_string(f.index) + "='" + f.name + "'";
+      return Fail(error, message);
+    }
+    return true;
+  }
+  std::string render(const Frame& f, HTMLOutputMode mode, HTMLWriterContext& ctx,
+                     HTMLD2CFrameReport& stats) {
+    auto page = converter->buildPage(f, stats);
+    d2c::Assets assets(ctx, options);
+    d2c::Emitter emitter(options, stats, assets);
+    auto html = emitter.write(page, mode);
+    if (!assets.error.empty()) {
+      Fail(error, "frame '" + f.name + "': " + assets.error);
+      return {};
+    }
+    return html;
+  }
+  void completed(HTMLD2CFrameReport stats) {
+    if (report) report->frames.push_back(std::move(stats));
+  }
+};
+bool DiskContext(HTMLWriterContext& ctx, fs::path dir, std::string* error) {
+  if (!dir.is_absolute()) return Fail(error, "resourceDir must be an absolute directory path");
+  dir = dir.lexically_normal();
+  if (dir.filename().empty()) dir = dir.parent_path();
+  if (dir.filename().empty())
+    return Fail(error, "resourceDir needs a directory basename for relative URLs");
+  std::error_code ec;
+  fs::create_directories(dir, ec);
+  if (ec)
+    return Fail(error, "unable to create resource directory " + dir.string() + ": " + ec.message());
+  ctx.staticImgDir = dir.string();
+  ctx.staticImgUrlPrefix = d2c::URLSegment(dir.filename().string()) + "/";
+  return true;
+}
+std::string Filename(std::string value) {
+  for (char& c : value)
+    if (static_cast<unsigned char>(c) < 32 ||
+        std::string("/\\:*?\"<>|").find(c) != std::string::npos)
+      c = '-';
+  auto end = value.find_last_not_of(" .-");
+  if (end == std::string::npos) return "frame";
+  value.erase(end + 1);
+  value.erase(0, value.find_first_not_of(" .-"));
+  return value;
+}
+std::vector<fs::path> Destinations(const fs::path& requested, const std::vector<Frame>& frames) {
+  if (frames.size() == 1) return {requested};
+  std::set<std::string> claimed;
+  std::vector<fs::path> paths;
+  for (auto& f : frames) {
+    auto stem = requested.stem().string() + "-" + Filename(f.name);
+    auto name = stem;
+    for (size_t i = 2;; ++i) {
+      auto key = name;
+      for (auto& c : key)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+      if (claimed.insert(key).second) break;
+      name = stem + "-" + std::to_string(i);
+    }
+    paths.push_back(requested.parent_path() / (name + ".html"));
+  }
+  return paths;
+}
+// Publish only complete HTML. The staging directory is owned by this writer, including on retry.
+bool Publish(const fs::path& path, const std::string& html, std::string* error) {
+  std::error_code ec;
+  fs::path stage;
+  for (size_t i = 0;; ++i) {
+    stage = path.parent_path() / (".pagx-stage-" + std::to_string(i));
+    if (fs::create_directory(stage, ec)) break;
+    if (ec) return Fail(error, "cannot stage " + path.string() + ": " + ec.message());
+  }
+  auto temp = stage / "page.html";
+  std::ofstream out(temp, std::ios::binary);
+  out.write(html.data(), static_cast<std::streamsize>(html.size()));
+  out.close();
+  bool ok = out.good();
+  if (ok) {
+    fs::rename(temp, path, ec);
+    ok = !ec;
+  }
+  if (!ok) Fail(error, "could not publish " + path.string() + (ec ? ": " + ec.message() : ""));
+  fs::remove(temp, ec);
+  fs::remove(stage, ec);
+  return ok;
+}
+}  // namespace
+std::string HTMLExporter::ToD2CHTML(PAGXDocument& doc, const std::string& dir, HTMLOutputMode mode,
+                                    const HTMLD2COptions& options, HTMLD2CReport* report,
+                                    std::string* error) {
+  Session session{options, report, error};
+  if (!session.open(doc, true)) return {};
+  HTMLWriterContext ctx;
+  if (!DiskContext(ctx, dir, error)) return {};
+  HTMLD2CFrameReport stats;
+  auto html = session.render(session.frames.front(), mode, ctx, stats);
+  if (!html.empty()) session.completed(std::move(stats));
+  return html;
+}
+bool HTMLExporter::ToD2CFiles(PAGXDocument& doc, const std::string& filePath,
+                              const HTMLD2COptions& options, std::vector<std::string>* writtenFiles,
+                              HTMLD2CReport* report, std::string* error) {
+  if (writtenFiles) writtenFiles->clear();
+  Session session{options, report, error};
+  if (!session.open(doc, false)) return false;
+  fs::path requested(filePath);
+  if (requested.stem().empty() || requested.filename() == "." || requested.filename() == "..")
+    return Fail(error, "output needs a filename");
+  auto paths = Destinations(requested, session.frames);
+  for (size_t i = 0; i < paths.size(); ++i) {
+    std::error_code ec;
+    auto dst = fs::absolute(paths[i], ec);
+    if (ec) return Fail(error, ec.message());
+    auto dir = dst.parent_path() / dst.stem();
+    if (dir == dst) dir += ".assets";
+    HTMLWriterContext ctx;
+    if (!DiskContext(ctx, dir, error)) return false;
+    HTMLD2CFrameReport stats;
+    auto html = session.render(session.frames[i], HTMLOutputMode::FullDocument, ctx, stats);
+    if (html.empty() || !Publish(dst, html, error)) return false;
+    session.completed(std::move(stats));
+    if (writtenFiles) writtenFiles->push_back(paths[i].string());
+  }
+  return true;
+}
+std::shared_ptr<Data> HTMLExporter::ToD2CData(PAGXDocument& doc, const HTMLD2COptions& options,
+                                              HTMLD2CReport* report, std::string* error) {
+#if defined(PAG_BUILD_HTML) || defined(PAG_BUILD_PPT)
+  Session session{options, report, error};
+  if (!session.open(doc, true)) return nullptr;
+  MemZipWriter zip;
+  HTMLWriterContext ctx;
+  ctx.zipWriter = &zip;
+  ctx.staticImgUrlPrefix = "assets/";
+  HTMLD2CFrameReport stats;
+  auto html = session.render(session.frames.front(), HTMLOutputMode::FullDocument, ctx, stats);
+  if (html.empty() || !zip.write("index.html", html.data(), html.size(), error)) return nullptr;
+  auto data = zip.finish(error);
+  if (data) session.completed(std::move(stats));
+  return data;
+#else
+  (void)doc;
+  (void)options;
+  if (report) *report = {};
+  Fail(error, "HTML ZIP export requires PAG_BUILD_HTML or PAG_BUILD_PPT");
+  return nullptr;
+#endif
+}
+}  // namespace pagx

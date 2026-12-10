@@ -198,14 +198,18 @@ static std::string WrapAsHTMLDocument(const std::string& fragment, float width, 
   return result;
 }
 
+bool PrepareHTMLDocument(PAGXDocument& doc) {
+  if (!doc.isLayoutApplied()) {
+    doc.applyLayout();
+  }
+  return doc.isLayoutApplied() && !doc.hasUnresolvedImports();
+}
+
 namespace {
 
 std::string BuildHTML(PAGXDocument& doc, HTMLOutputMode mode, const HTMLExporter::Options& options,
                       HTMLWriterContext& ctx) {
-  if (!doc.isLayoutApplied()) {
-    doc.applyLayout();
-  }
-  if (!doc.isLayoutApplied() || doc.hasUnresolvedImports()) {
+  if (!PrepareHTMLDocument(doc)) {
     return {};
   }
 

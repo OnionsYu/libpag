@@ -53,6 +53,7 @@ namespace pagx {
 class Group;
 class MemZipWriter;
 class HTMLWriterContext;
+bool PrepareHTMLDocument(PAGXDocument& document);
 class LinearGradient;
 class RadialGradient;
 class ConicGradient;
