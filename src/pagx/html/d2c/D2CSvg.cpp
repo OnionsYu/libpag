@@ -1,0 +1,235 @@
+/////////////////////////////////////////////////////////////////////////////////////////////////
+//
+//  Tencent is pleased to support the open source community by making libpag available.
+//
+//  Copyright (C) 2026 Tencent. All rights reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file
+//  except in compliance with the License. You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  unless required by applicable law or agreed to in writing, software distributed under the
+//  license is distributed on an "as is" basis, without warranties or conditions of any kind,
+//  either express or implied. see the license for the specific language governing permissions
+//  and limitations under the license.
+//
+/////////////////////////////////////////////////////////////////////////////////////////////////
+
+#include <algorithm>
+#include <cmath>
+#include "pagx/html/HTMLWriter.h"
+#include "pagx/html/d2c/D2CConverter.h"
+#include "pagx/nodes/Composition.h"
+#include "pagx/nodes/Fill.h"
+#include "pagx/nodes/LinearGradient.h"
+#include "pagx/nodes/Path.h"
+#include "pagx/nodes/RadialGradient.h"
+#include "pagx/nodes/Rectangle.h"
+#include "pagx/nodes/SolidColor.h"
+#include "pagx/nodes/Stroke.h"
+#include "pagx/utils/ExporterUtils.h"
+#include "pagx/utils/StringParser.h"
+
+namespace pagx::d2c {
+namespace {
+std::string Attr(const char* key, const std::string& value) {
+  return " " + std::string(key) + "=\"" + value + "\"";
+}
+std::string Attr(const char* key, float value) {
+  return Attr(key, Number(value, 4));
+}
+std::string RectAttrs(const Rect& r) {
+  return Attr("x", r.x) + Attr("y", r.y) + Attr("width", r.width) + Attr("height", r.height);
+}
+class SvgWriter {
+ public:
+  explicit SvgWriter(Converter& converter) : converter(converter) {
+  }
+  std::optional<SvgContent> write(const Layer* root) {
+    auto m = converter.placement(root);
+    auto box = converter.parentBounds(root);
+    Point origin = Translation(m) ? Point{m.tx, m.ty} : Point{};
+    auto body = layer(root, {}, origin);
+    if (failed || body.empty()) return {};
+    box.x -= origin.x;
+    box.y -= origin.y;
+    box.width = std::max(box.width, 0.01f);
+    box.height = std::max(box.height, 0.01f);
+    return SvgContent{box, (defs.empty() ? "" : "<defs>" + defs + "</defs>") + body};
+  }
+
+ private:
+  Converter& converter;
+  size_t count = 0, ids = 0;
+  bool failed = false;
+  std::string defs;
+  std::unordered_set<const Layer*> active;
+  bool tick() {
+    if (++count > 1500) failed = true;
+    return !failed;
+  }
+  std::string id() {
+    return "__ID" + std::to_string(++ids) + "__";
+  }
+  std::string geometry(const Element* e) {
+    auto b = GeometryBounds(e);
+    if (!b) return {};
+    if (e->nodeType() == NodeType::Rectangle) {
+      float radius =
+          std::min({static_cast<const Rectangle*>(e)->roundness, b->width / 2, b->height / 2});
+      return "<rect" + RectAttrs(*b) + (radius > 0 ? Attr("rx", radius) : "");
+    }
+    if (e->nodeType() == NodeType::Ellipse)
+      return "<ellipse" + Attr("cx", b->x + b->width / 2) + Attr("cy", b->y + b->height / 2) +
+             Attr("rx", b->width / 2) + Attr("ry", b->height / 2);
+    auto d = GetPathSVGString(static_cast<const Path*>(e));
+    return d.empty() ? "" : "<path" + Attr("d", d);
+  }
+  std::string source(const ColorSource* color) {
+    if (!color) return {};
+    if (color->nodeType() == NodeType::SolidColor) {
+      auto value = PaintColor(static_cast<const SolidColor*>(color)->color);
+      return value.empty() ? "transparent" : value;
+    }
+    std::string tag, attrs;
+    if (color->nodeType() == NodeType::LinearGradient) {
+      auto* g = static_cast<const LinearGradient*>(color);
+      tag = "linearGradient";
+      attrs = Attr("x1", g->startPoint.x) + Attr("y1", g->startPoint.y) +
+              Attr("x2", g->endPoint.x) + Attr("y2", g->endPoint.y);
+    } else if (color->nodeType() == NodeType::RadialGradient) {
+      auto* g = static_cast<const RadialGradient*>(color);
+      tag = "radialGradient";
+      attrs = Attr("cx", g->center.x) + Attr("cy", g->center.y) + Attr("r", g->radius);
+    } else {
+      failed = true;
+      return {};
+    }
+    auto* g = static_cast<const Gradient*>(color);
+    auto gid = id();
+    std::string stops;
+    for (auto* stop : g->colorStops) {
+      auto c = stop->color;
+      c.alpha = 1;
+      stops += "<stop" + Attr("offset", std::clamp(stop->offset, 0.f, 1.f)) +
+               Attr("stop-color", PaintColor(c)) + Attr("stop-opacity", stop->color.alpha) + "/>";
+    }
+    if (!g->matrix.isIdentity()) attrs += Attr("gradientTransform", MatrixCSS(g->matrix));
+    defs += "<" + tag + Attr("id", gid) +
+            Attr("gradientUnits", g->fitsToGeometry ? "objectBoundingBox" : "userSpaceOnUse") +
+            attrs + ">" + stops + "</" + tag + ">";
+    return "url(#" + gid + ")";
+  }
+  std::string painter(const Element* e, bool contour) {
+    if (e->nodeType() == NodeType::Fill) {
+      auto* f = static_cast<const Fill*>(e);
+      auto col = contour ? "white" : source(f->color);
+      if (col.empty()) return {};
+      return Attr("fill", col) +
+             (contour || f->alpha >= 0.999f ? "" : Attr("fill-opacity", f->alpha)) +
+             (f->fillRule == FillRule::EvenOdd ? Attr("fill-rule", "evenodd") : "");
+    }
+    auto* s = static_cast<const Stroke*>(e);
+    auto col = contour ? "white" : source(s->color);
+    if (col.empty() || s->width <= 0) return {};
+    std::string attrs = Attr("fill", "none") + Attr("stroke", col) + Attr("stroke-width", s->width);
+    if (!contour && s->alpha < 0.999f) attrs += Attr("stroke-opacity", s->alpha);
+    if (!s->dashes.empty()) {
+      std::string d;
+      for (auto v : s->dashes) {
+        if (!d.empty()) d += ' ';
+        d += Number(v, 3);
+      }
+      attrs += Attr("stroke-dasharray", d);
+      if (s->dashOffset) attrs += Attr("stroke-dashoffset", s->dashOffset);
+    }
+    return attrs + Attr("stroke-linecap", LineCapToString(s->cap)) +
+           Attr("stroke-linejoin", LineJoinToString(s->join)) +
+           Attr("stroke-miterlimit", s->miterLimit);
+  }
+  std::string scope(const std::vector<Element*>& elements, bool contour) {
+    std::vector<std::string> paths;
+    std::string body;
+    for (auto* e : elements) {
+      if (failed) return {};
+      if (IsGeometry(e->nodeType())) {
+        if (!tick()) return {};
+        auto g = geometry(e);
+        if (!g.empty()) paths.push_back(std::move(g));
+      } else if (e->nodeType() == NodeType::Group) {
+        if (!tick()) return {};
+        auto* g = static_cast<const Group*>(e);
+        auto inner = scope(g->elements, contour);
+        auto m = BuildGroupMatrix(g);
+        std::string attrs;
+        if (!m.isIdentity()) attrs += Attr("transform", MatrixCSS(m));
+        if (g->alpha < 0.999f) attrs += Attr("opacity", g->alpha);
+        if (!inner.empty()) body += attrs.empty() ? inner : "<g" + attrs + ">" + inner + "</g>";
+      } else if (e->nodeType() == NodeType::Fill || e->nodeType() == NodeType::Stroke) {
+        if (paths.empty()) continue;
+        auto p = painter(e, contour);
+        if (!p.empty())
+          for (auto& g : paths) {
+            if (!tick()) return {};
+            body += g + p + "/>";
+          }
+      } else {
+        failed = true;
+        return {};
+      }
+    }
+    return body;
+  }
+  std::string layer(const Layer* l, std::optional<MaskType> mask, Point origin = {},
+                    bool flow = false) {
+    if (!tick() || !active.insert(l).second) {
+      failed = true;
+      return {};
+    }
+    auto body = scope(l->contents, mask == MaskType::Contour);
+    if (l->composition)
+      for (auto* c : l->composition->layers)
+        if (converter.visible(c)) body += layer(c, mask, {});
+    for (auto* c : l->children)
+      if (converter.visible(c))
+        body += layer(c, mask, {},
+                      l->layout != LayoutMode::None && FlowItem(c) && !std::isfinite(c->left) &&
+                          !std::isfinite(c->top));
+    if (l->hasScrollRect && !body.empty()) {
+      auto cid = id();
+      defs += "<clipPath" + Attr("id", cid) + "><rect" + RectAttrs(l->scrollRect) + "/></clipPath>";
+      body = "<g" + Attr("clip-path", "url(#" + cid + ")") + ">" + body + "</g>";
+    }
+    auto m = flow ? BuildLayerMatrix(l) : converter.placement(l);
+    m.tx -= origin.x;
+    m.ty -= origin.y;
+    std::string attrs;
+    if (!m.isIdentity()) attrs += Attr("transform", MatrixCSS(m));
+    if (l->alpha < 0.999f && mask != MaskType::Contour) attrs += Attr("opacity", l->alpha);
+    if (auto blend = BlendModeToMixBlendMode(l->blendMode);
+        blend && !mask && l->blendMode != BlendMode::Normal)
+      attrs += Attr("style", std::string("mix-blend-mode:") + blend);
+    if (!attrs.empty() && !body.empty()) body = "<g" + attrs + ">" + body + "</g>";
+    if (l->mask && !mask && !body.empty()) {
+      auto inner = layer(l->mask, l->maskType, origin);
+      auto mid = id();
+      if (inner.empty()) body.clear();
+      else {
+        defs += "<mask" + Attr("id", mid) +
+                " maskUnits=\"userSpaceOnUse\" x=\"-100000\" y=\"-100000\" width=\"200000\" "
+                "height=\"200000\"" +
+                Attr("mask-type", l->maskType == MaskType::Luminance ? "luminance" : "alpha") +
+                ">" + inner + "</mask>";
+        body = "<g" + Attr("mask", "url(#" + mid + ")") + ">" + body + "</g>";
+      }
+    }
+    active.erase(l);
+    return body;
+  }
+};
+}  // namespace
+std::optional<SvgContent> Converter::svg(const Layer* l) {
+  return SvgWriter(*this).write(l);
+}
+}  // namespace pagx::d2c

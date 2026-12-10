@@ -68,4 +68,74 @@ CLI_TEST(PAGXHTMLD2CTest, OcclusionRequiresActualOpaqueGeometry) {
   EXPECT_FALSE(converter.visible(doc->findNode<pagx::Layer>("covered")));
   EXPECT_TRUE(converter.visible(doc->findNode<pagx::Layer>("outside")));
 }
+
+CLI_TEST(PAGXHTMLD2CTest, InferredRowsAndSemanticHeading) {
+  D2CNode page;
+  page.box = {0, 0, 240, 150};
+  for (auto r :
+       {pagx::Rect{10, 10, 50, 40}, pagx::Rect{70, 10, 50, 40}, pagx::Rect{10, 70, 160, 25}}) {
+    D2CNode text;
+    text.kind = Kind::Text;
+    text.box = r;
+    text.runs.emplace_back();
+    text.runs[0].size = r.height;
+    text.runs[0].text = "readable";
+    page.children.push_back(std::move(text));
+  }
+  pagx::HTMLD2CFrameReport report;
+  Flowify(page, true, report);
+  Annotate(page);
+  ASSERT_TRUE(page.layout);
+  ASSERT_EQ(page.children.size(), 1u);
+  auto& inset = page.children[0];
+  ASSERT_EQ(inset.name, "__content");
+  ASSERT_EQ(inset.children.size(), 2u);
+  auto& row = inset.children[0];
+  ASSERT_TRUE(row.layout && row.layout->row);
+  ASSERT_EQ(row.children.size(), 2u);
+  EXPECT_EQ(row.children[0].tag, "h1");
+  EXPECT_EQ(row.children[1].tag, "h2");
+  EXPECT_EQ(row.children[1].marginLeft, 10);
+  EXPECT_EQ(inset.children[1].marginTop, 20);
+}
+
+CLI_TEST(PAGXHTMLD2CTest, ClippedOverlapPreservesSourceOrderAndHeight) {
+  D2CNode box;
+  box.box = {0, 0, 100, 50};
+  box.clip = true;
+  D2CNode a;
+  a.kind = Kind::Text;
+  a.name = "one";
+  a.box = {0, 0, 90, 70};
+  D2CNode b = a;
+  b.name = "two";
+  b.box.x = 10;
+  box.children = {a, b};
+  pagx::HTMLD2CFrameReport report;
+  Flowify(box, false, report);
+  EXPECT_FALSE(box.layout);
+  EXPECT_FALSE(box.paddingTop);
+  EXPECT_EQ(box.children[0].name, "one");
+  EXPECT_EQ(box.children[1].name, "two");
+  EXPECT_FALSE(report.diagnostics.empty());
+}
+
+CLI_TEST(PAGXHTMLD2CTest, SharedCompositionRetainsBothTextInstances) {
+  auto doc = pagx::PAGXImporter::FromXML(R"(<pagx width="320" height="160"><Resources>
+    <Composition id="card" width="130" height="50"><Layer width="130" height="50"><Text text="Hello 世界" fontSize="30"/><Fill color="#432100"/></Layer></Composition></Resources>
+    <Layer composition="@card" width="130" height="50"/><Layer composition="@card" x="150" width="130" height="50"/></pagx>)");
+  ASSERT_TRUE(doc);
+  doc->applyLayout();
+  pagx::HTMLD2COptions opts;
+  Converter cv(*doc, opts);
+  pagx::HTMLD2CFrameReport report;
+  auto page = cv.buildPage(cv.frames(nullptr).front(), report);
+  size_t matches = 0;
+  std::function<void(const D2CNode&)> visit = [&](auto& n) {
+    if (n.plainText() == "Hello 世界") ++matches;
+    for (auto& c : n.children) visit(c);
+  };
+  visit(page);
+  EXPECT_EQ(matches, 2u);
+}
 }  // namespace pag

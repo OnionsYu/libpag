@@ -1,0 +1,481 @@
+/////////////////////////////////////////////////////////////////////////////////////////////////
+//
+//  Tencent is pleased to support the open source community by making libpag available.
+//
+//  Copyright (C) 2026 Tencent. All rights reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file
+//  except in compliance with the License. You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  unless required by applicable law or agreed to in writing, software distributed under the
+//  license is distributed on an "as is" basis, without warranties or conditions of any kind,
+//  either express or implied. see the license for the specific language governing permissions
+//  and limitations under the license.
+//
+/////////////////////////////////////////////////////////////////////////////////////////////////
+
+#include <algorithm>
+#include <cmath>
+#include "pagx/html/HTMLWriter.h"
+#include "pagx/html/d2c/D2CConverter.h"
+#include "pagx/nodes/BlurFilter.h"
+#include "pagx/nodes/Composition.h"
+#include "pagx/nodes/Fill.h"
+#include "pagx/nodes/ImagePattern.h"
+#include "pagx/nodes/Stroke.h"
+#include "pagx/nodes/Text.h"
+#include "pagx/utils/ExporterUtils.h"
+#include "pagx/utils/StringParser.h"
+
+namespace pagx::d2c {
+namespace {
+Sizing SizeType(const std::string& type) {
+  if (type == "hug") return Sizing::Hug;
+  return type == "fill" ? Sizing::Fill : Sizing::Fixed;
+}
+Layout ReadLayout(const Layer* layer) {
+  Layout l;
+  l.row = layer->layout == LayoutMode::Horizontal;
+  l.gap = layer->gap;
+  l.padding = layer->padding;
+  l.align = layer->alignment;
+  l.justify = layer->arrangement;
+  return l;
+}
+const ImagePattern* FindImage(const std::vector<Element*>& elements) {
+  for (auto* e : elements) {
+    if (e->nodeType() == NodeType::Fill) {
+      auto* f = static_cast<const Fill*>(e);
+      if (f->alpha > 0 && f->color && f->color->nodeType() == NodeType::ImagePattern)
+        return static_cast<const ImagePattern*>(f->color);
+    } else if (e->nodeType() == NodeType::Group) {
+      if (auto* pattern = FindImage(static_cast<const Group*>(e)->elements)) return pattern;
+    }
+  }
+  return nullptr;
+}
+float TextSize(const std::vector<Element*>& elements) {
+  float size = 0;
+  for (auto* e : elements) {
+    if (e->nodeType() == NodeType::Text)
+      size = std::max(size, static_cast<const Text*>(e)->fontSize);
+    if (e->nodeType() == NodeType::Group || e->nodeType() == NodeType::TextBox)
+      size = std::max(size, TextSize(static_cast<const Group*>(e)->elements));
+  }
+  return size;
+}
+bool HasPaint(const std::vector<Element*>& elements) {
+  for (auto* e : elements) {
+    if (e->nodeType() == NodeType::Fill) {
+      auto* f = static_cast<const Fill*>(e);
+      if (f->color && f->alpha > 0) return true;
+    }
+    if (e->nodeType() == NodeType::Stroke) {
+      auto* s = static_cast<const Stroke*>(e);
+      if (s->color && s->alpha > 0 && s->width > 0) return true;
+    }
+    if (e->nodeType() == NodeType::Group && HasPaint(static_cast<const Group*>(e)->elements))
+      return true;
+  }
+  return false;
+}
+
+bool HasFlowText(const D2CNode& n) {
+  return std::any_of(n.children.begin(), n.children.end(),
+                     [](const auto& k) { return k.flow && (k.kind == Kind::Text || k.flowText); });
+}
+bool Fits(const D2CNode& n) {
+  if (!n.layout || n.inferred || n.layout->wrap) return true;
+  const auto& l = *n.layout;
+  float need = 0;
+  size_t count = 0;
+  for (auto& c : n.children)
+    if (c.flow) {
+      need = l.row ? std::max(need, c.box.height) : need + c.box.height;
+      ++count;
+    }
+  if (!count) return true;
+  return need + l.padding.top + l.padding.bottom + (l.row ? 0 : l.gap * (count - 1)) <=
+         n.box.height + 0.5f;
+}
+D2CNode Collapse(D2CNode n) {
+  if (n.kind != Kind::Box || !n.paint.empty() || n.clip || n.opacity < 0.999f || !n.blend.empty() ||
+      !n.transform.empty() || n.children.size() != 1 || n.inferred ||
+      (n.layout && !n.layout->padding.isZero()))
+    return n;
+  auto& c = n.children.front();
+  if ((n.layout && !c.flow) ||
+      (!n.layout && (std::abs(c.box.x) > 0.5f || std::abs(c.box.y) > 0.5f)) ||
+      (n.widthType != Sizing::Hug && std::abs(n.box.width - c.box.width) > 1) ||
+      (n.heightType != Sizing::Hug && std::abs(n.box.height - c.box.height) > 1) ||
+      (c.kind == Kind::Box && !c.layout &&
+       (n.flow || n.widthType == Sizing::Hug || n.heightType == Sizing::Hug)))
+    return n;
+  c.box.x = n.box.x + (n.layout ? 0 : c.box.x);
+  c.box.y = n.box.y + (n.layout ? 0 : c.box.y);
+  c.flow = n.flow;
+  c.grow = n.grow;
+  c.stretch = n.stretch;
+  c.staticAnchor = false;
+  if (c.component.empty()) {
+    c.component = n.component;
+    c.componentName = n.componentName;
+  }
+  if (n.widthType != Sizing::Hug) c.widthType = n.widthType;
+  if (n.heightType != Sizing::Hug) c.heightType = n.heightType;
+  return std::move(c);
+}
+bool ExportId(const std::string& id) {
+  // An editor slot may carry a synthetic id. Only transfer a child's real editor id.
+  auto digit = [](char c) { return c >= '0' && c <= '9'; };
+  size_t p = 0;
+  while (p < id.size()) {
+    auto start = p;
+    while (p < id.size() && digit(id[p])) ++p;
+    if (p == start || p == id.size() || id[p++] != ':') return false;
+    start = p;
+    while (p < id.size() && digit(id[p])) ++p;
+    if (p == start) return false;
+    if (p == id.size()) return true;
+    if (id[p++] != ';') return false;
+  }
+  return false;
+}
+}  // namespace
+
+D2CNode Converter::base(const Layer* l, Kind kind, bool flow, Point offset) {
+  D2CNode n;
+  n.name = l->name;
+  n.sourceId = l->id;
+  n.kind = kind;
+  n.flow = flow;
+  if (l->name == "__slot" || Metadata(l, "layout-slot") == "true") {
+    for (auto* c : l->children)
+      if (visible(c) && ExportId(c->id)) {
+        n.sourceId = c->id;
+        break;
+      }
+  }
+  n.box = parentBounds(l);
+  n.box.x += offset.x;
+  n.box.y += offset.y;
+  n.grow = l->flex > 0 || std::strtof(Metadata(l, "stack-child-primary-grow").c_str(), nullptr) > 0;
+  n.stretch = Metadata(l, "stack-child-align-self") == "stretch";
+  n.widthType = SizeType(Metadata(l, "cocraft-width-size-type"));
+  n.heightType = SizeType(Metadata(l, "cocraft-height-size-type"));
+  n.opacity = l->alpha;
+  if (auto blend = BlendModeToMixBlendMode(l->blendMode);
+      blend && l->blendMode != BlendMode::Normal)
+    n.blend = blend;
+  n.component = Metadata(l, "component-id");
+  if (!n.component.empty()) n.componentName = n.name;
+  auto po = ParseFloatList(Metadata(l, "page-offset"));
+  if (po.size() == 2) n.pageOffset = Point{po[0], po[1]};
+  return n;
+}
+
+Stats Converter::stats(const Layer* l) {
+  if (auto it = statistics.find(l); it != statistics.end()) return it->second;
+  Stats st;
+  float fs = TextSize(l->contents);
+  if (Metadata(l, "node-type") == "13" || First<TextBox>(l->contents, NodeType::TextBox) ||
+      (!design && fs > 0)) {
+    st.text = 1;
+    st.font = fs;
+  } else {
+    if (l->composition || FirstGeometry(l) || First<Group>(l->contents, NodeType::Group) ||
+        First<Element>(l->contents, NodeType::Polystar))
+      ++st.graphics;
+    for (auto* e : l->contents)
+      if (e->nodeType() == NodeType::Fill) {
+        auto* f = static_cast<const Fill*>(e);
+        if (f->color && f->alpha > 0 && f->color->nodeType() == NodeType::ImagePattern) {
+          ++st.images;
+          break;
+        }
+      }
+    for (auto child : expand(l).children) {
+      auto s = stats(child.layer);
+      st.text += s.text;
+      st.images += s.images;
+      st.graphics += s.graphics;
+      st.font = std::max(st.font, s.font);
+    }
+  }
+  statistics.emplace(l, st);
+  return st;
+}
+
+bool Converter::paintsPixels(const Layer* l, size_t depth) {
+  if (!l || depth > 80) return false;
+  if (!l->styles.empty() || HasPaint(l->contents)) return true;
+  if (l->composition)
+    for (auto* c : l->composition->layers)
+      if (visible(c) && paintsPixels(c, depth + 1)) return true;
+  for (auto child : expand(l).children)
+    if (paintsPixels(child.layer, depth + 1)) return true;
+  return false;
+}
+
+bool Converter::hasPanel(const Layer* l, float area) {
+  for (auto child : expand(l).children) {
+    if (expand(child.layer).children.empty()) continue;
+    auto r = localBounds(child.layer);
+    if ((r.width * r.height >= area && !paint(child.layer, {0, 0, 1, 1}, false).empty()) ||
+        hasPanel(child.layer, area))
+      return true;
+  }
+  return false;
+}
+
+bool Converter::imageSlot(const Layer* l, const Stats& counts) {
+  if (counts.text || !counts.images) return false;
+  bool found = false;
+  for (auto c : expand(l).children)
+    if (paintsPixels(c.layer)) {
+      if (!(c.layer->mask && c.layer->name.rfind("__masked_by", 0) == 0) &&
+          !(stats(c.layer).images && expand(c.layer).children.empty()))
+        return false;
+      found = true;
+    }
+  return found;
+}
+void Converter::imageSource(D2CNode& n, const Layer* l) {
+  const auto* p = FindImage(l->contents);
+  if (!p && !design) p = FindImage(PaintSource(l)->contents);
+  if (p) {
+    n.image = p->image;
+    n.scaleMode = p->scaleMode;
+    return;
+  }
+  for (auto child : expand(l).children) {
+    imageSource(n, child.layer);
+    if (n.image) return;
+  }
+}
+
+bool Converter::graphic(D2CNode& n, const Layer* l, const Stats& counts, Point offset) {
+  auto& kids = expand(l).children;
+  bool decor = l->alpha < 0.7f || l->blendMode != BlendMode::Normal ||
+               std::any_of(l->filters.begin(), l->filters.end(),
+                           [](auto* f) { return f->nodeType() == NodeType::BlurFilter; });
+  if (counts.images || (decor && !n.flow && !options.keepDecor)) {
+    if (!counts.images && !paintsPixels(l)) return false;
+    n.kind = Kind::Placeholder;
+    n.largeImage = true;
+    if (counts.images) imageSource(n, l);
+  } else if (kids.empty() && !First<Element>(l->contents, NodeType::Repeater) &&
+             (l->composition || FirstGeometry(l))) {
+    n.kind = Kind::Shape;
+    auto r = localBounds(l);
+    n.paint = paint(l, r, true);
+    if (!n.paint.empty()) {
+      auto m = placement(l);
+      if (!Translation(m) && !n.flow) {
+        m.tx += offset.x;
+        m.ty += offset.y;
+        n.transform = MatrixCSS(m);
+        n.box = {0, 0, r.width, r.height};
+      }
+      return true;
+    }
+    if (!paintsPixels(l)) return false;
+    n.kind = Kind::Placeholder;
+    n.largeImage = std::max(n.box.width, n.box.height) > options.iconMax;
+  } else {
+    if (!counts.graphics || !paintsPixels(l)) return false;
+    n.kind = Kind::Placeholder;
+    n.largeImage = std::max(n.box.width, n.box.height) > options.iconMax;
+  }
+  n.paint = paint(l, n.box, false);
+  if (kids.empty()) {
+    Style leaf;
+    auto it = n.paint.find("border-radius");
+    if (it != n.paint.end()) leaf.insert(*it);
+    n.paint = std::move(leaf);
+  }
+  if (!counts.images && options.svgIcons && !(decor && !n.flow && !options.keepDecor)) {
+    n.svg = svg(l);
+    if (n.svg) n.paint.clear();
+    else
+      ++diagnostics->svgFallbacks;
+  }
+  return true;
+}
+
+void Converter::build(std::vector<D2CNode>& out, const Layer* l, bool flow, Point offset,
+                      float pw) {
+  if (!visible(l)) return;
+  if (building.size() >= 512 || !building.insert(l).second) {
+    diagnostics->diagnostics.push_back("cyclic or excessively deep layer: " + l->id);
+    return;
+  }
+  struct Leave {
+    std::unordered_set<const Layer*>& set;
+    const Layer* layer;
+    ~Leave() {
+      set.erase(layer);
+    }
+  } leave{building, l};
+  auto n = base(l, Kind::Box, flow, offset);
+  auto& ex = expand(l);
+  auto r = localBounds(l);
+  auto m = placement(l);
+  auto ownText = TextSize(l->contents) > 0;
+  bool pureText = Metadata(l, "node-type") == "13" ||
+                  First<TextBox>(l->contents, NodeType::TextBox) ||
+                  (!design && ownText && !FirstGeometry(l));
+  if (pureText && l->children.empty() && !l->composition && textNode(n, l, pw)) {
+    out.push_back(std::move(n));
+    return;
+  }
+  if (l->mask && Translation(m) && Translation(placement(l->mask)) && !ex.children.empty()) {
+    auto mask = parentBounds(l->mask);
+    if (mask.width >= 1 && mask.height >= 1) {
+      n.box = {offset.x + mask.x, offset.y + mask.y, mask.width, mask.height};
+      n.clip = true;
+      auto paintMask = paint(l->mask, localBounds(l->mask), true);
+      for (auto key : {"border-radius", "clip-path"})
+        if (paintMask.count(key)) n.paint[key] = paintMask[key];
+      if (ex.layout) n.layout = ReadLayout(ex.layout);
+      for (auto c : ex.children)
+        build(n.children, c.layer, c.inLayout && FlowItem(c.layer), {m.tx - mask.x, m.ty - mask.y},
+              n.box.width);
+      n.flowText = HasFlowText(n);
+      if (!n.children.empty()) {
+        out.push_back(std::move(n));
+        return;
+      }
+    }
+  }
+  auto counts = stats(l);
+  const bool expandComposition = !design && l->composition && !l->composition->layers.empty();
+  if (!counts.text && !expandComposition) {
+    auto icons = std::count_if(ex.children.begin(), ex.children.end(),
+                               [](auto c) { return c.inLayout && FlowItem(c.layer); });
+    bool panel =
+        !ex.children.empty() && FirstGeometry(PaintSource(l)) && !paint(l, r, false).empty();
+    bool nativeContainer = !design && !ex.children.empty();
+    if (imageSlot(l, counts) || (!(ex.layout && icons >= 2) && !panel && !nativeContainer)) {
+      if (graphic(n, l, counts, offset)) out.push_back(std::move(n));
+      return;
+    }
+  }
+  if (!ex.layout && counts.graphics >= 20 &&
+      (counts.font <= 12 || counts.graphics >= 6 * std::max<size_t>(counts.text, 1)) &&
+      paint(l, {0, 0, 1, 1}, false).empty() && !hasPanel(l, r.width * r.height / 2)) {
+    n.kind = Kind::Placeholder;
+    n.largeImage = true;
+    imageSource(n, l);
+    out.push_back(std::move(n));
+    return;
+  }
+  n.paint = paint(l, r, false);
+  auto clipBounds = l->hasScrollRect ? l->scrollRect : r;
+  if (ex.clip) {
+    for (auto child : ex.children)
+      if (!Contains(clipBounds, subtreeExtent(child.layer), 1)) {
+        n.clip = true;
+        break;
+      }
+    n.clip = n.clip || (l->hasScrollRect && (l->scrollRect.x != 0 || l->scrollRect.y != 0));
+  }
+  if (!flow && !ex.layout && n.paint.empty() && !n.clip && !l->mask && n.blend.empty() &&
+      n.opacity >= 0.999f && Translation(m) && n.component.empty() && !ownText &&
+      !expandComposition) {
+    for (auto c : ex.children) build(out, c.layer, false, {offset.x + m.tx, offset.y + m.ty}, pw);
+    return;
+  }
+  if (ex.layout) n.layout = ReadLayout(ex.layout);
+  else {
+    n.widthType = n.heightType = Sizing::Fixed;
+    n.grow = n.stretch = false;
+  }
+  Point childOffset = {-r.x, -r.y};
+  if (n.clip && l->hasScrollRect && (l->scrollRect.x != 0 || l->scrollRect.y != 0)) {
+    childOffset = {-l->scrollRect.x, -l->scrollRect.y};
+    n.box.width = l->scrollRect.width;
+    n.box.height = l->scrollRect.height;
+  }
+  if (!Translation(m) && !flow) {
+    n.box = {0, 0, r.width, r.height};
+    m.tx += offset.x;
+    m.ty += offset.y;
+    n.transform = MatrixCSS(m);
+  }
+  if (expandComposition) {
+    // The instance owns positioning. Its referenced layers retain their composition-local coordinates.
+    n.paint = l->contents.empty() ? Style{} : n.paint;
+    for (auto* c : l->composition->layers) build(n.children, c, false, childOffset, n.box.width);
+  }
+  if (ownText) {
+    auto t = base(l, Kind::Text, false, {});
+    t.box = {0, 0, r.width, r.height};
+    t.component.clear();
+    t.componentName.clear();
+    t.opacity = 1;
+    if (textNode(t, l, n.box.width)) n.children.push_back(std::move(t));
+  }
+  auto wrapRow = [](Child c) {
+    return c.inLayout && FlowItem(c.layer) && c.layer->name.rfind("__wrap_row", 0) == 0 &&
+           c.layer->layout == LayoutMode::Horizontal;
+  };
+  auto rows = std::count_if(ex.children.begin(), ex.children.end(), wrapRow);
+  bool wrap = n.layout && rows > 0 &&
+              rows == std::count_if(ex.children.begin(), ex.children.end(),
+                                    [](Child c) { return c.inLayout && FlowItem(c.layer); });
+  if (wrap) {
+    n.layout->row = n.layout->wrap = true;
+    n.layout->rowGap = n.layout->gap;
+    n.layout->gap = std::find_if(ex.children.begin(), ex.children.end(), wrapRow)->layer->gap;
+  }
+  for (auto c : ex.children) {
+    if (wrap && wrapRow(c)) {
+      for (auto* g : c.layer->children) build(n.children, g, FlowItem(g), {}, n.box.width);
+    } else
+      build(n.children, c.layer, n.layout && c.inLayout && FlowItem(c.layer), childOffset,
+            n.box.width);
+  }
+  if (n.children.empty() && n.paint.empty()) return;
+  n.flowText = HasFlowText(n);
+  if (!n.layout) Flowify(n, false, *diagnostics);
+  n.fits = Fits(n);
+  out.push_back(Collapse(std::move(n)));
+}
+
+D2CNode Converter::buildPage(const Frame& frame, HTMLD2CFrameReport& report) {
+  diagnostics = &report;
+  report.name = frame.name;
+  report.sourceId = frame.layer ? frame.layer->id : "";
+  report.width = frame.bounds.width;
+  report.height = frame.bounds.height;
+  D2CNode page;
+  page.name = frame.name;
+  page.box = {0, 0, frame.bounds.width, frame.bounds.height};
+  Point offset = {-frame.bounds.x, -frame.bounds.y};
+  if (frame.layer) {
+    auto* l = frame.layer;
+    page.pageOffset = base(l, Kind::Box, false, {}).pageOffset;
+    auto& ex = expand(l);
+    page.paint = paint(l, frame.bounds, false);
+    if (ex.layout) page.layout = ReadLayout(ex.layout);
+    for (auto c : ex.children)
+      build(page.children, c.layer, page.layout && c.inLayout && FlowItem(c.layer), offset,
+            page.box.width);
+    if (ex.children.empty() &&
+        (TextSize(l->contents) > 0 || l->composition || FindImage(l->contents))) {
+      auto m = placement(l);
+      build(page.children, l, false, {offset.x - m.tx, offset.y - m.ty}, page.box.width);
+      page.paint.clear();
+    }
+  } else
+    for (auto* l : doc.layers) build(page.children, l, false, offset, page.box.width);
+  page.flowText = HasFlowText(page);
+  if (!page.layout) Flowify(page, true, report);
+  Annotate(page);
+  diagnostics = nullptr;
+  return page;
+}
+}  // namespace pagx::d2c

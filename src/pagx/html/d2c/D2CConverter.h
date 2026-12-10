@@ -23,8 +23,10 @@
 #include "pagx/HTMLD2COptions.h"
 #include "pagx/PAGXDocument.h"
 #include "pagx/html/d2c/D2CNode.h"
+#include "pagx/nodes/ColorSource.h"
 #include "pagx/nodes/Group.h"
 #include "pagx/nodes/TextBox.h"
+#include "pagx/types/Color.h"
 
 namespace pagx::d2c {
 
@@ -44,6 +46,16 @@ std::optional<Rect> GeometryBounds(const Element* element);
 std::string Number(double value, int precision = 2);
 std::string Pixels(double value);
 std::string MatrixCSS(const Matrix& matrix);
+float BlurRadius(float x, float y);
+std::string PaintColor(const Color& color, float alpha = 1);
+std::string FirstColor(const ColorSource* source, float alpha);
+std::string PaintValue(const ColorSource* source, float alpha, const Rect& box);
+bool IsGeometry(NodeType type);
+const Element* FirstGeometry(const Layer* layer);
+const Layer* PaintSource(const Layer* layer);
+std::string SlugClass(const std::string& name);
+void Flowify(D2CNode& node, bool root, HTMLD2CFrameReport& report);
+void Annotate(D2CNode& page);
 
 struct Child {
   const Layer* layer = nullptr;
@@ -65,6 +77,7 @@ class Converter {
  public:
   Converter(const PAGXDocument& document, const HTMLD2COptions& options);
   std::vector<Frame> frames(std::string* error);
+  D2CNode buildPage(const Frame& frame, HTMLD2CFrameReport& report);
   Rect localBounds(const Layer* layer);
   Rect parentBounds(const Layer* layer, bool maskAware = false);
   const Expanded& expand(const Layer* layer);
@@ -87,6 +100,21 @@ class Converter {
   std::unordered_map<const Layer*, Expanded> expanded = {};
   std::unordered_map<const Layer*, Rect> bounds = {};
   std::unordered_map<const Layer*, Rect> extents = {};
+  std::unordered_map<const Layer*, Stats> statistics = {};
+  std::unordered_set<const Layer*> building = {};
+  HTMLD2CFrameReport* diagnostics = nullptr;
+  Stats stats(const Layer* layer);
+  bool paintsPixels(const Layer* layer, size_t depth = 0);
+  bool hasPanel(const Layer* layer, float area);
+  bool imageSlot(const Layer* layer, const Stats& counts);
+  void build(std::vector<D2CNode>& out, const Layer* layer, bool flow, Point offset,
+             float parentWidth);
+  D2CNode base(const Layer* layer, Kind kind, bool flow, Point offset);
+  Style paint(const Layer* layer, const Rect& box, bool shape);
+  bool graphic(D2CNode& node, const Layer* layer, const Stats& counts, Point offset);
+  void imageSource(D2CNode& node, const Layer* layer);
+  bool textNode(D2CNode& node, const Layer* layer, float parentWidth);
+  std::optional<SvgContent> svg(const Layer* layer);
   Rect subtreeExtent(const Layer* layer);
   void cull();
 };

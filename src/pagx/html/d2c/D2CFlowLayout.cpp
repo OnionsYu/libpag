@@ -1,0 +1,345 @@
+/////////////////////////////////////////////////////////////////////////////////////////////////
+//
+//  Tencent is pleased to support the open source community by making libpag available.
+//
+//  Copyright (C) 2026 Tencent. All rights reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file
+//  except in compliance with the License. You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  unless required by applicable law or agreed to in writing, software distributed under the
+//  license is distributed on an "as is" basis, without warranties or conditions of any kind,
+//  either express or implied. see the license for the specific language governing permissions
+//  and limitations under the license.
+//
+/////////////////////////////////////////////////////////////////////////////////////////////////
+
+#include <algorithm>
+#include <cmath>
+#include <numeric>
+#include <regex>
+#include "pagx/html/d2c/D2CConverter.h"
+
+namespace pagx::d2c {
+namespace {
+using Nodes = std::vector<D2CNode>;
+using Groups = std::vector<std::vector<size_t>>;
+
+void ToFlow(D2CNode& n) {
+  n.flow = true;
+  n.staticAnchor = false;
+  n.grow = false;
+  n.stretch = false;
+  if (n.widthType == Sizing::Fill) n.widthType = Sizing::Fixed;
+  if (n.heightType == Sizing::Fill) n.heightType = Sizing::Fixed;
+}
+Groups Split(const Nodes& nodes, bool row) {
+  auto start = [&](size_t i) { return row ? nodes[i].box.x : nodes[i].box.y; };
+  auto end = [&](size_t i) { return row ? Right(nodes[i].box) : Bottom(nodes[i].box); };
+  std::vector<size_t> order(nodes.size());
+  std::iota(order.begin(), order.end(), 0);
+  std::stable_sort(order.begin(), order.end(), [&](auto a, auto b) {
+    return start(a) == start(b) ? nodes[a].z < nodes[b].z : start(a) < start(b);
+  });
+  Groups groups;
+  float last = 0;
+  for (auto i : order) {
+    if (groups.empty() || start(i) >= last - 0.5f) {
+      groups.emplace_back();
+      last = end(i);
+    } else
+      last = std::max(last, end(i));
+    groups.back().push_back(i);
+  }
+  for (auto& g : groups)
+    std::stable_sort(g.begin(), g.end(), [&](auto a, auto b) { return nodes[a].z < nodes[b].z; });
+  return groups;
+}
+D2CNode* Background(Nodes& nodes) {
+  if (nodes.empty()) return nullptr;
+  auto& bg =
+      *std::min_element(nodes.begin(), nodes.end(), [](auto& a, auto& b) { return a.z < b.z; });
+  if (!bg.transform.empty() ||
+      !(bg.kind == Kind::Shape || bg.kind == Kind::Placeholder ||
+        (bg.kind == Kind::Box && bg.children.empty() && !bg.paint.empty())))
+    return nullptr;
+  for (auto& k : nodes)
+    if (!Contains(bg.box, k.box, 1)) return nullptr;
+  return &bg;
+}
+bool Mergeable(const D2CNode& n) {
+  return (n.kind == Kind::Shape || n.kind == Kind::Box) && !n.paint.count("clip-path") &&
+         n.opacity >= 0.999f && n.blend.empty() && !n.svg && n.component.empty();
+}
+Nodes GroupInset(Nodes nodes, float width) {
+  Nodes out;
+  for (size_t i = 0; i < nodes.size();) {
+    size_t end = i + 1;
+    float left = nodes[i].box.x;
+    if (left > 0.5f)
+      while (end < nodes.size() && std::abs(nodes[end].box.x - left) < 1) ++end;
+    if (end == i + 1) {
+      out.push_back(std::move(nodes[i++]));
+      continue;
+    }
+    D2CNode c;
+    c.name = "__content";
+    c.flow = c.inferred = c.flowText = c.stretch = true;
+    c.heightType = Sizing::Hug;
+    c.box = {0, nodes[i].box.y, width, 0};
+    c.marginTop = nodes[i].marginTop;
+    c.layout.emplace();
+    nodes[i].marginTop = 0;
+    float right = 0;
+    for (; i < end; ++i) {
+      auto& k = nodes[i];
+      right = std::max(right, Right(k.box));
+      c.box.height += k.marginTop + k.box.height;
+      k.marginLeft = 0;
+      k.alignSelf.reset();
+      c.children.push_back(std::move(k));
+    }
+    right = std::max(0.f, width - right);
+    c.layout->padding.left = left;
+    c.layout->padding.right = std::abs(right - left) > 1 ? right : left;
+    out.push_back(std::move(c));
+  }
+  return out;
+}
+D2CNode Region(Nodes nodes);
+Nodes Regions(Nodes nodes, const Groups& groups) {
+  Nodes out;
+  for (const auto& g : groups) {
+    if (g.size() == 1) {
+      auto& n = nodes[g.front()];
+      ToFlow(n);
+      out.push_back(std::move(n));
+      continue;
+    }
+    Nodes subset;
+    subset.reserve(g.size());
+    for (auto i : g) subset.push_back(std::move(nodes[i]));
+    out.push_back(Region(std::move(subset)));
+  }
+  return out;
+}
+void Column(D2CNode& w, Nodes nodes, const Groups& bands) {
+  auto out = Regions(std::move(nodes), bands);
+  float prev = 0;
+  for (auto& k : out) {
+    auto& b = k.box;
+    k.alignSelf.reset();
+    if (b.x > 1 && b.width < w.box.width * 0.95f &&
+        std::abs(b.x + (b.width - w.box.width) / 2) < 2) {
+      k.alignSelf = Alignment::Center;
+      k.marginLeft = 0;
+    } else
+      k.marginLeft = b.x;
+    k.marginTop = b.y - prev;
+    prev = Bottom(b);
+  }
+  auto& l = w.layout.emplace();
+  l.padding.bottom = std::max(0.f, w.box.height - prev);
+  if (out.size() == 1 && out[0].marginTop > 0.5f &&
+      std::abs(out[0].marginTop - l.padding.bottom) < 1) {
+    l.justify = Arrangement::Center;
+    out[0].marginTop = l.padding.bottom = 0;
+  } else if (l.padding.bottom > 120 && l.padding.bottom > prev * 0.6f)
+    l.padding.bottom = 0;
+  w.children = GroupInset(std::move(out), w.box.width);
+}
+void Row(D2CNode& w, Nodes nodes, const Groups& groups) {
+  w.children = Regions(std::move(nodes), groups);
+  auto aligned = [&](float ratio) {
+    float low = w.children.front().box.y + ratio * w.children.front().box.height, high = low;
+    for (auto& k : w.children) {
+      auto y = k.box.y + ratio * k.box.height;
+      low = std::min(low, y);
+      high = std::max(high, y);
+    }
+    return high - low < 1;
+  };
+  auto& l = w.layout.emplace();
+  l.row = true;
+  bool tops = aligned(0);
+  if (!tops)
+    l.align = aligned(0.5f) ? Alignment::Center : aligned(1) ? Alignment::End : Alignment::Start;
+  std::vector<float> gaps;
+  for (size_t i = 1; i < w.children.size(); ++i)
+    gaps.push_back(w.children[i].box.x - Right(w.children[i - 1].box));
+  auto mm = std::minmax_element(gaps.begin(), gaps.end());
+  bool uniform = gaps.size() >= 2 && *mm.first >= -0.5f && *mm.second - *mm.first < 1;
+  if (uniform) l.gap = std::max(0.f, gaps.front());
+  float prev = 0;
+  size_t index = 0;
+  for (auto& k : w.children) {
+    k.alignSelf.reset();
+    k.marginLeft = uniform && index++ > 0 ? 0 : k.box.x - prev;
+    k.marginTop = l.align == Alignment::Start && !tops ? k.box.y : 0;
+    prev = Right(k.box);
+  }
+  w.widthType = w.heightType = Sizing::Hug;
+}
+bool InputField(D2CNode& w, Nodes& nodes) {
+  if (nodes.empty() || w.box.height < 28 || w.box.height > 64 || w.box.width < 3 * w.box.height)
+    return false;
+  for (auto& k : nodes)
+    if (k.kind != Kind::Text && k.kind != Kind::Placeholder && k.kind != Kind::Shape) return false;
+  std::stable_sort(nodes.begin(), nodes.end(), [](auto& a, auto& b) { return a.box.x < b.box.x; });
+  auto& ph = nodes.back();
+  static const std::regex placeholder(
+      R"(^\s*(enter|input|type |search|select|choose|please|e\.g\.|请输入|请选择|输入|搜索|选择))",
+      std::regex::icase);
+  if (ph.kind != Kind::Text || ph.multiline || !std::regex_search(ph.plainText(), placeholder))
+    return false;
+  for (size_t i = 1; i < nodes.size(); ++i)
+    if (nodes[i].box.x < Right(nodes[i - 1].box) - 0.5f) return false;
+  auto& l = w.layout.emplace();
+  l.row = true;
+  l.align = Alignment::Center;
+  float prev = nodes.front().box.x;
+  l.padding.left = l.padding.right = prev;
+  for (auto& k : nodes) {
+    ToFlow(k);
+    k.alignSelf.reset();
+    k.marginTop = 0;
+    k.marginLeft = k.box.x - prev;
+    prev = Right(k.box);
+  }
+  ph.kind = Kind::Input;
+  ph.grow = true;
+  ph.marginLeft = std::max(0.f, ph.marginLeft);
+  static const std::regex email("e-?mail|邮箱", std::regex::icase);
+  ph.email = std::regex_search(ph.plainText(), email);
+  w.tag = "label";
+  w.role = "field";
+  w.semanticContext = true;
+  w.children = std::move(nodes);
+  return true;
+}
+D2CNode Region(Nodes nodes) {
+  D2CNode w;
+  w.name = "__band";
+  w.flow = w.inferred = true;
+  w.z = nodes.front().z;
+  float x = nodes.front().box.x, y = nodes.front().box.y, right = Right(nodes.front().box),
+        bottom = Bottom(nodes.front().box);
+  for (auto& k : nodes) {
+    x = std::min(x, k.box.x);
+    y = std::min(y, k.box.y);
+    right = std::max(right, Right(k.box));
+    bottom = std::max(bottom, Bottom(k.box));
+    w.z = std::min(w.z, k.z);
+    w.flowText |= k.kind == Kind::Text || k.flowText;
+  }
+  w.box = {x, y, right - x, bottom - y};
+  for (auto& k : nodes) {
+    k.box.x -= x;
+    k.box.y -= y;
+  }
+  auto bands = Split(nodes, false);
+  if (bands.size() > 1) {
+    Column(w, std::move(nodes), bands);
+    w.widthType = w.heightType = Sizing::Hug;
+    return w;
+  }
+  auto cols = Split(nodes, true);
+  if (cols.size() > 1) {
+    Row(w, std::move(nodes), cols);
+    return w;
+  }
+  auto* bg = Background(nodes);
+  if (!bg) {
+    w.stacked = true;
+    w.children = std::move(nodes);
+    return w;
+  }
+  auto at = bg - nodes.data();
+  auto backdrop = std::move(*bg);
+  nodes.erase(nodes.begin() + at);
+  bool merge = Mergeable(backdrop);
+  if (merge) w.paint = std::move(backdrop.paint);
+  if (merge && InputField(w, nodes)) return w;
+  bands = Split(nodes, false);
+  Column(w, std::move(nodes), bands);
+  if (!merge) {
+    backdrop.flow = false;
+    backdrop.backgroundLayer = true;
+    backdrop.box.x = backdrop.box.y = 0;
+    w.children.insert(w.children.begin(), std::move(backdrop));
+  }
+  return w;
+}
+std::string Infer(D2CNode& n, bool root) {
+  Nodes rest, under, over;
+  size_t first = n.children.size();
+  std::vector<bool> overflow;
+  for (size_t i = 0; i < n.children.size(); ++i) {
+    auto& k = n.children[i];
+    k.z = i;
+    if (!k.transform.empty()) return "transformed child";
+    bool layer = (k.kind == Kind::Shape || k.kind == Kind::Placeholder) &&
+                 !Contains({0, 0, n.box.width, n.box.height}, k.box, 1);
+    overflow.push_back(layer);
+    if (!layer) first = std::min(first, i);
+    if (!layer && !root && Bottom(k.box) > n.box.height + 0.5f) return "content exceeds container";
+  }
+  if (first == n.children.size()) return "only overflowing graphics";
+  for (auto& k : n.children)
+    if (!overflow[k.z]) rest.push_back(std::move(k));
+  auto bands = Split(rest, false);
+  if (bands.size() == 1 && rest.size() > 1 && Split(rest, true).size() < 2 && !Background(rest)) {
+    for (auto& k : rest) n.children[k.z] = std::move(k);
+    return "overlapping children";
+  }
+  for (auto& k : n.children)
+    if (overflow[k.z]) (k.z < first ? under : over).push_back(std::move(k));
+  Column(n, std::move(rest), bands);
+  if (n.children.size() == 1) {
+    auto& b = n.children.front();
+    if (b.name == "__band" && b.layout && b.paint.empty() && std::abs(b.box.x) < 0.5f &&
+        std::abs(b.marginTop) < 0.5f && std::abs(b.box.width - n.box.width) < 1 &&
+        std::abs(b.box.height - n.box.height) < 1 && !b.alignSelf) {
+      auto wrapper = std::move(b);
+      n.layout = wrapper.layout;
+      n.children = std::move(wrapper.children);
+    }
+  }
+  n.children.insert(n.children.begin(), std::make_move_iterator(under.begin()),
+                    std::make_move_iterator(under.end()));
+  n.children.insert(n.children.end(), std::make_move_iterator(over.begin()),
+                    std::make_move_iterator(over.end()));
+  n.inferred = n.flowText = true;
+  return {};
+}
+}  // namespace
+void Flowify(D2CNode& n, bool root, HTMLD2CFrameReport& report) {
+  if (n.children.empty()) return;
+  auto& b = n.children.front();
+  if (b.kind == Kind::Shape && n.paint.empty() && Mergeable(b) && b.transform.empty() &&
+      std::abs(b.box.x) < 1 && std::abs(b.box.y) < 1 && std::abs(b.box.width - n.box.width) < 1 &&
+      std::abs(b.box.height - n.box.height) < 1) {
+    n.paint = std::move(b.paint);
+    n.children.erase(n.children.begin());
+  }
+  if (n.children.empty()) return;
+  auto reason = Infer(n, root);
+  if (reason.empty()) return;
+  report.diagnostics.push_back(n.name + ": " + reason);
+  D2CNode* anchor = nullptr;
+  for (auto& k : n.children)
+    if (!k.flow && (!anchor || Bottom(k.box) > Bottom(anchor->box))) anchor = &k;
+  if (!anchor ||
+      (anchor->kind != Kind::Text &&
+       !(anchor->kind == Kind::Box && (anchor->flowText || anchor->paddingTop))) ||
+      !anchor->transform.empty() || (n.clip && Bottom(anchor->box) > n.box.height + 1))
+    return;
+  for (auto& k : n.children)
+    if (Bottom(k.box) > Bottom(anchor->box) + 1) return;
+  anchor->staticAnchor = true;
+  n.paddingTop = std::max(0.f, anchor->box.y);
+  n.paddingBottom = std::max(0.f, n.box.height - Bottom(anchor->box));
+}
+}  // namespace pagx::d2c
