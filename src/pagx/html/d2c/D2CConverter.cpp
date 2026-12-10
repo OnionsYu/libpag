@@ -29,8 +29,14 @@
 
 namespace pagx::d2c {
 namespace {
+bool TransparentWrapper(const Layer* l) {
+  return l->alpha == 1 && l->blendMode == BlendMode::Normal && !l->composition &&
+         l->styles.empty() && l->filters.empty() && Metadata(l, "component-id").empty() &&
+         !HasLayer3DTransform(l) && BuildLayerMatrix(l).isIdentity();
+}
 bool LayoutWrapper(const Layer* l) {
-  return l->name == "__layout" && l->layout != LayoutMode::None;
+  return l->name == "__layout" && l->layout != LayoutMode::None && l->contents.empty() &&
+         !l->mask && !l->hasScrollRect && !l->clipToBounds && TransparentWrapper(l);
 }
 bool Big(const Layer* l) {
   return l->width >= 320 && l->height >= 320;
@@ -51,8 +57,8 @@ bool OpaquePaint(const ColorSource* source) {
 // Return only area for which the actual painter proves full coverage. Layer bounds can
 // extend beyond its geometry (including transparent corners, masks and effects).
 std::optional<Rect> Cover(const Layer* l) {
-  if (l->alpha != 1 || l->blendMode != BlendMode::Normal || l->mask || l->hasScrollRect ||
-      !l->filters.empty() || !l->styles.empty() || HasLayer3DTransform(l))
+  if (l->alpha != 1 || l->blendMode != BlendMode::Normal || l->mask || !l->filters.empty() ||
+      !l->styles.empty() || HasLayer3DTransform(l))
     return {};
   auto* source = l;
   if (l->composition && l->contents.empty() && l->composition->layers.size() == 1) {
@@ -70,21 +76,20 @@ std::optional<Rect> Cover(const Layer* l) {
   if (rect->roundness != 0 || fill->alpha != 1 || fill->blendMode != BlendMode::Normal ||
       !OpaquePaint(fill->color))
     return {};
-  return GeometryBounds(rect);
+  auto area = GeometryBounds(rect);
+  if (area && l->hasScrollRect) {
+    if (l->scrollRect.x != 0 || l->scrollRect.y != 0) return {};
+    area = Rect::MakeLTRB(std::max(area->x, 0.f), std::max(area->y, 0.f),
+                          std::min(Right(*area), Right(l->scrollRect)),
+                          std::min(Bottom(*area), Bottom(l->scrollRect)));
+  }
+  if (area && l->clipToBounds &&
+      (!std::isfinite(l->width) || !std::isfinite(l->height) ||
+       !Contains({0, 0, l->width, l->height}, *area)))
+    return {};
+  return area;
 }
 
-bool SimpleExtent(const Layer* l) {
-  // Expanded strokes, filters and instances can paint outside their layout box.
-  if (l->composition || !l->filters.empty() || !l->styles.empty() || HasLayer3DTransform(l))
-    return false;
-  for (auto* e : l->contents) {
-    auto type = e->nodeType();
-    if (type != NodeType::Rectangle && type != NodeType::Ellipse && type != NodeType::Path &&
-        type != NodeType::Fill)
-      return false;
-  }
-  return std::all_of(l->children.begin(), l->children.end(), SimpleExtent);
-}
 }  // namespace
 
 Converter::Converter(const PAGXDocument& document, const HTMLD2COptions& config)
@@ -122,7 +127,8 @@ const Expanded& Converter::expand(const Layer* l) {
       result.layout = c;
       for (auto* g : c->children)
         if (visible(g)) result.children.push_back({g, true});
-    } else if (design && c->name == "__clip" &&
+    } else if (design && c->name == "__clip" && TransparentWrapper(c) &&
+               (!c->hasScrollRect || (c->scrollRect.x == 0 && c->scrollRect.y == 0)) &&
                (c->hasScrollRect || c->clipToBounds || c->mask ||
                 (c->id.find("__clip") != std::string::npos && !c->children.empty()))) {
       result.clip = true;
@@ -137,35 +143,76 @@ const Expanded& Converter::expand(const Layer* l) {
 
 void Converter::cull() {
   std::unordered_set<const Layer*> marks;
+  std::unordered_map<const Layer*, std::optional<Rect>> measured;
+  // Compute a proven outer bound for lower siblings. A mask bounds the entire painted
+  // subtree even when its enclosed text, strokes or filters extend beyond the viewport.
+  std::function<std::optional<Rect>(const Layer*)> painted =
+      [&](const Layer* l) -> std::optional<Rect> {
+    if (auto it = measured.find(l); it != measured.end()) return it->second;
+    measured.emplace(l, std::nullopt);
+    if (!l->styles.empty() || !l->filters.empty() || HasLayer3DTransform(l)) return {};
+    if (l->mask) return measured[l] = painted(l->mask);
+    if (l->hasScrollRect)
+      return measured[l] =
+                 MapBounds(placement(l), {0, 0, l->scrollRect.width, l->scrollRect.height});
+    if (l->clipToBounds && std::isfinite(l->width) && std::isfinite(l->height))
+      return measured[l] = MapBounds(placement(l), {0, 0, l->width, l->height});
+    if (l->composition) return {};
+    std::optional<Rect> box;
+    auto add = [&](Rect b) {
+      if (!box) box = b;
+      else
+        box = Rect::MakeLTRB(std::min(box->x, b.x), std::min(box->y, b.y),
+                             std::max(Right(*box), Right(b)), std::max(Bottom(*box), Bottom(b)));
+    };
+    for (auto* e : l->contents) {
+      if (e->nodeType() == NodeType::Fill) continue;
+      auto b = GeometryBounds(e);
+      if (!b) return {};
+      add(*b);
+    }
+    for (auto* c : l->children)
+      if (visible(c)) {
+        auto b = painted(c);
+        if (!b) return {};
+        add(*b);
+      }
+    if (box) measured[l] = MapBounds(placement(l), *box);
+    return measured[l];
+  };
   for (auto& n : doc.nodes) {
     if (n->nodeType() != NodeType::Layer) continue;
     const auto* l = static_cast<const Layer*>(n.get());
     bool flowParent = l->layout != LayoutMode::None || !Metadata(l, "stack-mode").empty();
     for (size_t j = 1; j < l->children.size(); ++j) {
       auto* upper = l->children[j];
-      if (!visible(upper) || (flowParent && FlowItem(upper)) || !Translation(placement(upper)))
+      const auto m = placement(upper);
+      // Axis-aligned reflections, scales and quarter-turns also preserve rectangular coverage.
+      if (!visible(upper) || (flowParent && FlowItem(upper)) ||
+          !((m.b == 0 && m.c == 0) || (m.a == 0 && m.d == 0)))
         continue;
       auto cover = Cover(upper);
-      if (!cover) continue;
-      auto area = MapBounds(placement(upper), *cover);
+      if (!cover || cover->isEmpty()) continue;
+      auto area = MapBounds(m, *cover);
+      auto clip = l->hasScrollRect ? l->scrollRect : Rect{0, 0, l->width, l->height};
+      bool clipped = (l->hasScrollRect || l->clipToBounds) && clip.width > 0 && clip.height > 0;
+      bool coversViewport = clipped && Contains(area, clip, 0.001f);
       for (size_t i = 0; i < j; ++i) {
         auto* lower = l->children[i];
-        if (!visible(lower) || (flowParent && FlowItem(lower)) || !SimpleExtent(lower)) continue;
-        auto box = subtreeExtent(lower);
-        for (auto* e : lower->contents) {
-          auto b = GeometryBounds(e);
-          if (b && !Contains(localBounds(lower), *b)) {
-            box = {};
-            break;
-          }
+        if (!visible(lower) || (flowParent && FlowItem(lower))) continue;
+        if (coversViewport) {
+          marks.insert(lower);
+          continue;
         }
-        if (l->hasScrollRect) {
-          auto clip = l->scrollRect;
+        auto extent = painted(lower);
+        if (!extent) continue;
+        auto box = *extent;
+        if (clipped) {
           box = Rect::MakeLTRB(std::max(box.x, clip.x), std::max(box.y, clip.y),
                                std::min(Right(box), Right(clip)),
                                std::min(Bottom(box), Bottom(clip)));
         }
-        if (!box.isEmpty() && Contains(area, box)) marks.insert(lower);
+        if (!box.isEmpty() && Contains(area, box, 0.001f)) marks.insert(lower);
       }
     }
   }
@@ -215,8 +262,8 @@ std::vector<Frame> Converter::frames(std::string* error) {
         if (Metadata(l, "node-type") != "13") candidates.push_back(l);
     }
   }
-  if (candidates.empty() &&
-      std::any_of(doc.layers.begin(), doc.layers.end(), [&](auto* l) { return visible(l); }))
+  if (candidates.empty() && (!design || std::any_of(doc.layers.begin(), doc.layers.end(),
+                                                    [&](auto* l) { return visible(l); })))
     candidates.push_back(nullptr);
   std::vector<Frame> selected;
   for (size_t i = 0; i < candidates.size(); ++i) {

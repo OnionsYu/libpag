@@ -27,6 +27,7 @@
 #include "pagx/nodes/Group.h"
 #include "pagx/nodes/TextBox.h"
 #include "pagx/types/Color.h"
+#include "pagx/types/LayerPlacement.h"
 
 namespace pagx::d2c {
 
@@ -102,6 +103,7 @@ class Converter {
   std::unordered_map<const Layer*, Rect> extents = {};
   std::unordered_map<const Layer*, Stats> statistics = {};
   std::unordered_set<const Layer*> building = {};
+  std::shared_ptr<PAGXDocument> paintScopes = {};
   HTMLD2CFrameReport* diagnostics = nullptr;
   Stats stats(const Layer* layer);
   bool paintsPixels(const Layer* layer, size_t depth = 0);
@@ -109,6 +111,8 @@ class Converter {
   bool imageSlot(const Layer* layer, const Stats& counts);
   void build(std::vector<D2CNode>& out, const Layer* layer, bool flow, Point offset,
              float parentWidth);
+  void buildPaintPhase(std::vector<D2CNode>& out, const Layer* layer, LayerPlacement phase,
+                       Point offset, float parentWidth);
   D2CNode base(const Layer* layer, Kind kind, bool flow, Point offset);
   Style paint(const Layer* layer, const Rect& box, bool shape);
   bool graphic(D2CNode& node, const Layer* layer, const Stats& counts, Point offset);

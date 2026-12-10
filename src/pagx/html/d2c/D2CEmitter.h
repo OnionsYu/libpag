@@ -19,6 +19,7 @@
 #pragma once
 #include <filesystem>
 #include <set>
+#include <string_view>
 #include "pagx/HTMLExporter.h"
 #include "pagx/html/d2c/D2CConverter.h"
 
@@ -67,7 +68,7 @@ class Emitter {
   std::map<std::string, std::string> symbols = {};
   std::string sprite = {};
   void prepare(const D2CNode& page);
-  std::string classFor(const std::string& hint, const Style& style);
+  std::string classFor(const std::string& hint, const Style& style, bool before = false);
   std::string font(const TextRun& run);
   std::string symbol(const SvgContent& svg);
   Style nodeStyle(const D2CNode& node, bool parentRow, bool image);
@@ -79,6 +80,7 @@ class Emitter {
   std::string headLinks() const;
 };
 std::string URLSegment(const std::string& value);
-std::string StableId(const std::string& value);
+std::string StableId(std::string_view value);
+bool Publish(const std::filesystem::path& path, std::string_view content, std::string* error);
 }  // namespace d2c
 }  // namespace pagx

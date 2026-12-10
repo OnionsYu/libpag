@@ -23,6 +23,7 @@
 #include "pagx/HTMLExporter.h"
 #include "pagx/PAGXImporter.h"
 #include "pagx/html/d2c/D2CConverter.h"
+#include "pagx/nodes/Composition.h"
 #include "utils/CliTestUtils.h"
 #include "utils/PAGXImageTestUtils.h"
 #include "utils/PAGXTestUtils.h"
@@ -238,6 +239,13 @@ CLI_TEST(PAGXHTMLD2CTest, LocalAssetAndFailedPublication) {
   auto html = exportTo(dir / "page #");
   ASSERT_NE(html.find("<img "), std::string::npos) << error;
   EXPECT_NE(html.find("src=\"page%20%23/"), std::string::npos);
+  doc->findNode<pagx::Image>("file")->filePath = "ABCD1234.png";
+  opts.sourceDirectory = opts.assetsDirectory;
+  EXPECT_EQ(exportTo(dir / "page #"), html);
+  doc->layers.front()->contents.push_back(doc->layers.front()->contents.back());
+  auto composited = exportTo(dir / "composited");
+  EXPECT_NE(composited.find("data-src=\"ABCD1234.png\""), std::string::npos);
+  EXPECT_EQ(composited.find("<img "), std::string::npos);
   std::ofstream(dir / "occupied") << "existing";
   EXPECT_TRUE(exportTo(dir / "occupied").empty());
   EXPECT_FALSE(error.empty());
@@ -263,5 +271,128 @@ CLI_TEST(PAGXHTMLD2CTest, ExportCommandDispatchAndValidation) {
   EXPECT_NE(run({"--html-profile", "d2c", "--html-frame-index", "0"}), 0);
   EXPECT_NE(run({"--html-profile", "d2c", "--html-fit", "missing"}), 0);
   EXPECT_NE(run({"--html-profile", "d2c", "--html-frame", "unmatched"}), 0);
+}
+CLI_TEST(PAGXHTMLD2CTest, ClippedViewportAndSubpixelCurve) {
+  auto doc = pagx::PAGXImporter::FromXML(
+      R"(<pagx width="360" height="200"><Layer data-node-type="15" name="Page" width="360" height="200" layout="vertical">
+    <Layer id="window" width="60" height="20" scrollRect="0,0,60,20">
+      <Layer id="old"><Text text="covered"/></Layer>
+      <Layer id="cover" scrollRect="0,0,60,20"><Rectangle size="60,20" position="30,10"/><Fill color="#112233"/></Layer>
+    </Layer><Layer id="line" data-node-type="6"><Path data="M0 0L0 90Q0.5 91 1 90L1 0Z"/><Fill color="#112233"/></Layer>
+    <Layer id="label" data-node-type="13"><Text text="Visible"/></Layer></Layer></pagx>)");
+  ASSERT_TRUE(doc);
+  doc->applyLayout();
+  pagx::HTMLD2COptions options;
+  Converter cv(*doc, options);
+  EXPECT_FALSE(cv.visible(doc->findNode<pagx::Layer>("old")));
+  EXPECT_TRUE(cv.visible(doc->findNode<pagx::Layer>("cover")));
+  pagx::HTMLD2CFrameReport report;
+  auto page = cv.buildPage(cv.frames(nullptr).front(), report);
+  ASSERT_TRUE(page.layout);
+  ASSERT_GE(page.children.size(), 2u);
+  auto line = std::find_if(page.children.begin(), page.children.end(),
+                           [](auto& n) { return n.sourceId == "line"; });
+  ASSERT_NE(line, page.children.end());
+  ASSERT_TRUE(line->inkBounds);
+  EXPECT_LE(line->box.height, 1);
+  EXPECT_GE(line->inkBounds->height, 90);
+  EXPECT_EQ(page.children.back().plainText(), "Visible");
+}
+
+CLI_TEST(PAGXHTMLD2CTest, OffsetScrollWindowAndAbsoluteChild) {
+  auto doc = pagx::PAGXImporter::FromXML(
+      R"(<pagx width="250" height="150"><Layer width="250" height="150" layout="vertical" data-node-type="15">
+    <Layer width="100" height="40" scrollRect="-4,-4,108,48" layout="vertical" data-component-id="window">
+    <Layer width="50" height="15" x="8" y="10" includeInLayout="false" data-node-type="13"><Text text="clipped"/></Layer>
+    </Layer></Layer></pagx>)");
+  ASSERT_TRUE(doc);
+  doc->applyLayout();
+  pagx::HTMLD2COptions options;
+  Converter cv(*doc, options);
+  pagx::HTMLD2CFrameReport report;
+  auto page = cv.buildPage(cv.frames(nullptr).front(), report);
+  ASSERT_EQ(page.children.size(), 1u);
+  auto& window = page.children.front();
+  EXPECT_TRUE(window.clip);
+  EXPECT_EQ(window.box.width, 108);
+  EXPECT_EQ(window.box.height, 48);
+  ASSERT_EQ(window.children.size(), 1u);
+  EXPECT_EQ(window.children.front().box.x, 12);
+  EXPECT_EQ(window.children.front().box.y, 14);
+}
+
+CLI_TEST(PAGXHTMLD2CTest, CyclicReferenceStopsAtTheInstance) {
+  auto doc = pagx::PAGXImporter::FromXML(R"(<pagx width="100" height="100"><Resources>
+    <Composition id="c" width="20" height="20"><Layer id="loop" width="20" height="20"/></Composition></Resources>
+    <Layer composition="@c" width="20" height="20"/><Layer><Text text="outside"/></Layer></pagx>)");
+  ASSERT_TRUE(doc);
+  doc->applyLayout();
+  doc->findNode<pagx::Layer>("loop")->composition = doc->findNode<pagx::Composition>("c");
+  pagx::HTMLD2COptions opts;
+  Converter cv(*doc, opts);
+  pagx::HTMLD2CFrameReport report;
+  auto page = cv.buildPage(cv.frames(nullptr).front(), report);
+  EXPECT_FALSE(page.children.empty());
+  EXPECT_TRUE(std::any_of(report.diagnostics.begin(), report.diagnostics.end(),
+                          [](auto& s) { return s.find("cyclic") != std::string::npos; }));
+}
+
+CLI_TEST(PAGXHTMLD2CTest, NativePainterOrder) {
+  auto doc = pagx::PAGXImporter::FromXML(
+      R"(<pagx width="320" height="200"><Layer name="host" width="80" height="40">
+    <Rectangle size="80,40" position="40,20"/><Fill color="#123456"/><Stroke color="#ABCDEF" width="1" placement="foreground"/>
+    <Layer><Text text="between"/></Layer></Layer></pagx>)");
+  ASSERT_TRUE(doc);
+  doc->applyLayout();
+  pagx::HTMLD2COptions opts;
+  Converter cv(*doc, opts);
+  pagx::HTMLD2CFrameReport report;
+  auto page = cv.buildPage(cv.frames(nullptr).front(), report);
+  ASSERT_EQ(page.children.size(), 1u);
+  auto& host = page.children.front();
+  ASSERT_EQ(host.children.size(), 3u);
+  EXPECT_EQ(host.children[0].paint.at("background"), "#123456");
+  EXPECT_EQ(host.children[1].plainText(), "between");
+  EXPECT_TRUE(host.children[2].paint.count("box-shadow"));
+  EXPECT_FALSE(host.paint.count("box-shadow"));
+}
+
+CLI_TEST(PAGXHTMLD2CTest, IsolatedResponsiveFragments) {
+  namespace fs = std::filesystem;
+  auto doc = pagx::PAGXImporter::FromXML(
+      R"(<pagx width="375" height="100"><Layer name="Article" width="375" height="100" data-node-type="15" layout="vertical" gap="8">
+    <Layer width="160" height="24" data-node-type="13"><TextBox width="160" lineHeight="24"><Group><Text text="Edit this text" fontSize="16"/><Fill color="#111111"/></Group></TextBox></Layer>
+    <Layer width="160" height="20" data-node-type="13"><TextBox><Group><Text text="Next" fontSize="16"/><Fill color="#222222"/></Group></TextBox></Layer>
+    <Layer name="Icon" width="20" height="20" data-component-id="icon"><Group><Rectangle size="16,16" position="8,8"/></Group><Group><Ellipse size="8,8" position="8,8"/></Group><MergePath mode="difference"/><Fill color="#000000"/></Layer></Layer></pagx>)");
+  ASSERT_TRUE(doc);
+  fs::path dir = ProjectPath::Absolute("test/out/D2CFragments");
+  pagx::HTMLD2COptions opts;
+  opts.svgIcons = true;
+  pagx::HTMLD2CReport report;
+  std::string error;
+  auto fragment = [&](const char* id) {
+    opts.scopeId = id;
+    return pagx::HTMLExporter::ToD2CHTML(*doc, (dir / "assets").string(),
+                                         pagx::HTMLOutputMode::Fragment, opts, &report, &error);
+  };
+  auto a = fragment("narrow");
+  auto b = fragment("wide");
+  ASSERT_FALSE(a.empty()) << error;
+  ASSERT_FALSE(b.empty()) << error;
+  ASSERT_EQ(report.frames.front().svgSymbols, 1u);
+  EXPECT_NE(a.find("inarrow-"), std::string::npos);
+  EXPECT_NE(b.find("iwide-"), std::string::npos);
+  EXPECT_NE(a.find("Edit this text"), std::string::npos);
+  auto automatic = fragment("");
+  auto scope = automatic.find("data-pagx-d2c=\"");
+  ASSERT_NE(scope, std::string::npos);
+  scope += std::string("data-pagx-d2c=\"").size();
+  auto id = automatic.substr(scope, automatic.find('"', scope) - scope);
+  EXPECT_NE(automatic.find("<symbol id=\"" + id + "-i"), std::string::npos);
+  EXPECT_NE(automatic.find("<use href=\"#" + id + "-i"), std::string::npos);
+  std::ofstream(dir / "pair.html")
+      << "<!doctype html><meta charset=utf-8><style>html{font-size:19px}body{margin:0}</style><p "
+         "id=host>Host</p><div style='width:240px'>"
+      << a << "</div><div style='width:375px'>" << b << "</div>";
 }
 }  // namespace pag

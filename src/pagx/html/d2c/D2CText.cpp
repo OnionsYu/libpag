@@ -91,8 +91,11 @@ bool RestoreLines(const std::vector<TextInput>& texts, std::vector<TextRun>& run
 bool Converter::textNode(D2CNode& n, const Layer* l, float parentWidth) {
   std::vector<TextInput> texts;
   Collect(l->contents, nullptr, texts);
-  if (texts.empty()) return false;
   auto* tb = First<TextBox>(l->contents, NodeType::TextBox);
+  if (texts.empty()) {
+    if (!tb && Metadata(l, "node-type") != "13") return false;
+    n.runs.emplace_back();
+  }
   std::set<std::string> baselines;
   for (auto [t, f] : texts) {
     TextRun r;
@@ -129,8 +132,8 @@ bool Converter::textNode(D2CNode& n, const Layer* l, float parentWidth) {
     n.runs.push_back(std::move(r));
   }
   auto full = n.plainText();
-  if (full.empty()) return false;
-  n.newline = full.find('\n') != std::string::npos;
+  auto first = full.find_first_not_of('\n');
+  n.newline = first != std::string::npos && full.find('\n', first) < full.find_last_not_of('\n');
   n.multiline = baselines.size() > 1 || n.newline;
   const auto& resize = Metadata(l, "text-auto-resize");
   if (resize == "width-and-height" && n.multiline && !n.newline)

@@ -66,6 +66,8 @@ struct D2CNode {
   std::string componentName = {};
   std::optional<Point> pageOffset = {};
   Rect box = {};
+  // Unmeasured design paths can paint outside the slot consumed by flex layout.
+  std::optional<Rect> inkBounds = {};
   Sizing widthType = Sizing::Fixed;
   Sizing heightType = Sizing::Fixed;
   bool flow = false;
@@ -102,6 +104,7 @@ struct D2CNode {
   bool email = false;
   bool largeImage = false;
   const Image* image = nullptr;
+  bool useImageAsset = false;
   ScaleMode scaleMode = ScaleMode::Zoom;
   std::optional<SvgContent> svg = {};
   std::string tag = {};

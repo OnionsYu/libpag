@@ -71,7 +71,7 @@ D2CNode* Background(Nodes& nodes) {
 }
 bool Mergeable(const D2CNode& n) {
   return (n.kind == Kind::Shape || n.kind == Kind::Box) && !n.paint.count("clip-path") &&
-         n.opacity >= 0.999f && n.blend.empty() && !n.svg && n.component.empty();
+         n.opacity >= 0.999f && n.blend.empty() && !n.svg && !n.inkBounds && n.component.empty();
 }
 Nodes GroupInset(Nodes nodes, float width) {
   Nodes out;
@@ -173,10 +173,10 @@ void Row(D2CNode& w, Nodes nodes, const Groups& groups) {
   bool uniform = gaps.size() >= 2 && *mm.first >= -0.5f && *mm.second - *mm.first < 1;
   if (uniform) l.gap = std::max(0.f, gaps.front());
   float prev = 0;
-  size_t index = 0;
-  for (auto& k : w.children) {
+  for (size_t i = 0; i < w.children.size(); ++i) {
+    auto& k = w.children[i];
     k.alignSelf.reset();
-    k.marginLeft = uniform && index++ > 0 ? 0 : k.box.x - prev;
+    k.marginLeft = uniform && i > 0 ? 0 : k.box.x - prev;
     k.marginTop = l.align == Alignment::Start && !tops ? k.box.y : 0;
     prev = Right(k.box);
   }
@@ -287,6 +287,17 @@ std::string Infer(D2CNode& n, bool root) {
     if (!layer && !root && Bottom(k.box) > n.box.height + 0.5f) return "content exceeds container";
   }
   if (first == n.children.size()) return "only overflowing graphics";
+  // Moving an interleaved decoration after the flow must not bring it in front of a later item.
+  for (size_t i = first + 1; i < n.children.size(); ++i)
+    if (overflow[i]) {
+      auto& a = n.children[i].box;
+      for (size_t j = i + 1; j < n.children.size(); ++j)
+        if (!overflow[j]) {
+          auto& b = n.children[j].box;
+          if (a.x < Right(b) && b.x < Right(a) && a.y < Bottom(b) && b.y < Bottom(a))
+            return "interleaved overlapping decoration";
+        }
+    }
   for (auto& k : n.children)
     if (!overflow[k.z]) rest.push_back(std::move(k));
   auto bands = Split(rest, false);
@@ -334,7 +345,8 @@ void Flowify(D2CNode& n, bool root, HTMLD2CFrameReport& report) {
   if (!anchor ||
       (anchor->kind != Kind::Text &&
        !(anchor->kind == Kind::Box && (anchor->flowText || anchor->paddingTop))) ||
-      !anchor->transform.empty() || (n.clip && Bottom(anchor->box) > n.box.height + 1))
+      anchor->centeredText || !anchor->transform.empty() ||
+      (n.clip && Bottom(anchor->box) > n.box.height + 1))
     return;
   for (auto& k : n.children)
     if (Bottom(k.box) > Bottom(anchor->box) + 1) return;

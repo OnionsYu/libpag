@@ -38,9 +38,16 @@ Rect Union(const Rect& a, const Rect& b) {
                         std::max(Bottom(a), Bottom(b)));
 }
 
-std::optional<Rect> SingleGeometry(const std::vector<Element*>& elements) {
+std::optional<Rect> SingleGeometry(const std::vector<Element*>& elements, bool linearOnly = false) {
   std::optional<Rect> result;
   for (auto* e : elements) {
+    if (linearOnly && e->nodeType() == NodeType::Path) {
+      auto* p = static_cast<const Path*>(e);
+      if (p->data && std::any_of(p->data->verbs().begin(), p->data->verbs().end(), [](auto v) {
+            return v == PathVerb::Cubic || v == PathVerb::Quad;
+          }))
+        return {};
+    }
     auto box = GeometryBounds(e);
     if (!box) continue;
     if (result) return {};
@@ -171,7 +178,8 @@ Rect Converter::localBounds(const Layer* l) {
   std::optional<Rect> compGeometry;
   if (l->composition && l->composition->layers.size() == 1) {
     auto* source = l->composition->layers.front();
-    if (source && placement(source).isIdentity()) compGeometry = SingleGeometry(source->contents);
+    if (source && placement(source).isIdentity())
+      compGeometry = SingleGeometry(source->contents, design);
   }
   if (std::isfinite(w) && std::isfinite(h)) {
     box = {0, 0, w, h};
@@ -212,7 +220,7 @@ Rect Converter::localBounds(const Layer* l) {
         first = false;
       }
       if (box.width < 1 && box.height < 1) {
-        auto simple = compGeometry ? compGeometry : SingleGeometry(l->contents);
+        auto simple = compGeometry ? compGeometry : SingleGeometry(l->contents, design);
         if (simple) box = *simple;
         else if (!design)
           box = {0, 0, resolved.width, resolved.height};

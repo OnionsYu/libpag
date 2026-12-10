@@ -21,6 +21,7 @@
 #include <regex>
 #include "pagx/html/HTMLBuilder.h"
 #include "pagx/nodes/Image.h"
+#include "tgfx/core/UTF.h"
 
 namespace pagx::d2c {
 namespace {
@@ -30,6 +31,29 @@ std::string Attr(const char* name, const std::string& value) {
 std::string ViewBox(const Rect& box) {
   return Number(box.x, 3) + " " + Number(box.y, 3) + " " + Number(box.width, 3) + " " +
          Number(box.height, 3);
+}
+bool Space(int32_t c) {
+  return (c >= 9 && c <= 13) || c == 32 || c == 0xa0 || c == 0x1680 ||
+         (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f ||
+         c == 0x3000 || c == 0xfeff;
+}
+std::string WrappedText(const std::string& text) {
+  if (text.find("\xC2\xA0") == std::string::npos) return text;
+  std::string result;
+  auto ptr = text.data(), end = ptr + text.size();
+  int32_t prev = ' ';
+  while (ptr < end) {
+    auto start = ptr;
+    auto cp = tgfx::UTF::NextUTF8(&ptr, end);
+    if (cp < 0) return text;
+    auto lookahead = ptr;
+    if (cp == 0xa0 && !Space(prev) && ptr < end && !Space(tgfx::UTF::NextUTF8(&lookahead, end)))
+      result += ' ';
+    else
+      result.append(start, static_cast<size_t>(ptr - start));
+    prev = cp;
+  }
+  return result;
 }
 std::string FitScript(HTMLD2CFit fit, float width, bool fragment) {
   if (fit != HTMLD2CFit::Scale && fit != HTMLD2CFit::Zoom) return {};
@@ -49,7 +73,7 @@ std::string FitScript(HTMLD2CFit fit, float width, bool fragment) {
   return js;
 }
 }  // namespace
-std::string StableId(const std::string& value) {
+std::string StableId(std::string_view value) {
   uint64_t hash = 14695981039346656037ULL;
   for (unsigned char c : value) {
     hash ^= c;
@@ -78,7 +102,7 @@ void Emitter::prepare(const D2CNode& page) {
     }
   origin = page.pageOffset;
 }
-std::string Emitter::classFor(const std::string& hint, const Style& style) {
+std::string Emitter::classFor(const std::string& hint, const Style& style, bool before) {
   if (style.empty()) return {};
   auto [entry, inserted] = names.emplace(style, "");
   if (!inserted) return entry->second;
@@ -94,7 +118,7 @@ std::string Emitter::classFor(const std::string& hint, const Style& style) {
     name = count == 1 ? base : base + "-" + std::to_string(count);
   } while (!usedNames.insert(name).second);
   entry->second = name;
-  rules.emplace_back(name, style);
+  rules.emplace_back(before ? name + "::before" : name, style);
   return name;
 }
 std::string Emitter::symbol(const SvgContent& svg) {
@@ -134,17 +158,7 @@ std::string Emitter::runHTML(const D2CNode& n) {
         auto it = resets.find(kv.first);
         s[kv.first] = kv.first == "color" ? r.color : it == resets.end() ? "initial" : it->second;
       }
-    auto txt = HTMLBuilder::EscapeHTML(r.text);
-    if (n.wrap) {
-      size_t pos = 0;
-      while ((pos = txt.find("\xC2\xA0", pos)) != std::string::npos) {
-        if (pos && pos + 2 < txt.size() &&
-            !std::isspace(static_cast<unsigned char>(txt[pos - 1])) &&
-            !std::isspace(static_cast<unsigned char>(txt[pos + 2])))
-          txt.replace(pos, 2, " ");
-        ++pos;
-      }
-    }
+    auto txt = HTMLBuilder::EscapeHTML(n.wrap ? WrappedText(r.text) : r.text);
     out += s.empty() ? txt : "<span" + Attr("class", classFor("hl", s)) + ">" + txt + "</span>";
   }
   return out;
@@ -162,12 +176,24 @@ void Emitter::emitChildren(const D2CNode& n, std::string& out) {
 void Emitter::emit(const D2CNode& n, const D2CNode& parent, bool relative, bool negativeGap,
                    std::string& out) {
   auto start = out.size();
-  auto url = n.svg ? "" : assets.resolve(n.image);
+  auto url = n.useImageAsset && !n.svg ? assets.resolve(n.image) : std::string{};
   bool row = parent.layout && parent.layout->row;
   auto css = nodeStyle(n, row, !url.empty());
   if (negativeGap) css[row ? "margin-left" : "margin-top"] = Pixels(parent.layout->gap);
   if (relative) css.try_emplace("position", "relative");
+  if (n.inkBounds) css.try_emplace("position", "relative");
   std::string name = classFor(n.hint, css), tag = n.tag, attrs;
+  if (n.inkBounds) {
+    auto ink = n.paint;
+    const auto& r = *n.inkBounds;
+    ink["content"] = "\"\"";
+    ink["position"] = "absolute";
+    ink["left"] = Pixels(r.x);
+    ink["top"] = Pixels(r.y);
+    ink["width"] = Pixels(std::max(1.f, r.width));
+    ink["height"] = Pixels(std::max(1.f, r.height));
+    name += " " + classFor("ink", ink, true);
+  }
   if (!n.component.empty()) {
     attrs += Attr("data-comp-id", n.component);
     if (!n.componentName.empty()) attrs += Attr("data-comp-name", n.componentName);
@@ -261,9 +287,20 @@ std::string Emitter::write(const D2CNode& page, HTMLOutputMode mode) {
         break;
       }
   if (report.fit == HTMLD2CFit::Scale) body = "<div class=\"page-wrap\">\n" + body + "</div>\n";
+  body += templates + FitScript(report.fit, page.box.width, fragment);
+  auto id = options.scopeId;
+  if (fragment && id.empty()) {
+    id = "p" + StableId(sprite + body + stylesheet(root, "", page.box.width));
+    // Namespace symbol definitions and their local references within automatically scoped fragments.
+    if (!sprite.empty()) {
+      static const std::regex definition(R"re(( id="|url\(#)i)re");
+      static const std::regex use(R"re(<use href="#i)re");
+      sprite = std::regex_replace(sprite, definition, "$1" + id + "-i");
+      body = std::regex_replace(body, use, "<use href=\"#" + id + "-i");
+    }
+  }
   if (!sprite.empty())
     body = "<svg class=\"sprite\" aria-hidden=\"true\">" + sprite + "</svg>\n" + body;
-  body += templates + FitScript(report.fit, page.box.width, fragment);
   report.cssClasses = rules.size();
   report.svgSymbols = symbols.size();
   report.templates = templated.size();
@@ -273,8 +310,6 @@ std::string Emitter::write(const D2CNode& page, HTMLOutputMode mode) {
            HTMLBuilder::EscapeHTML(page.name) + "</title>\n" + headLinks() + "<style>\n" +
            stylesheet(root, "", page.box.width) + "</style></head>\n<body>\n" + body +
            "</body></html>\n";
-  auto id = options.scopeId;
-  if (id.empty()) id = "p" + StableId(body + stylesheet(root, "", page.box.width));
   auto selector = "[data-pagx-d2c=\"" + id + "\"]";
   return "<div" + Attr("data-pagx-d2c", id) + ">\n" + headLinks() + "<style>\n" +
          stylesheet(root, selector, page.box.width) + "</style>\n" + body + "</div>\n";

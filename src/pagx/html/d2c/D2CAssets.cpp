@@ -96,9 +96,13 @@ std::string Assets::resolve(const Image* image) {
   auto write = [&](const uint8_t* bytes, size_t size) {
     auto mime = DetectImageMime(bytes, size);
     if (!mime) return;
-    auto filename = context.nextId("img") + "." + ImageMimeToExtension(mime);
-    if (context.writeResource(filename, bytes, size, &error))
-      url = context.staticImgUrlPrefix + filename;
+    std::string_view content(reinterpret_cast<const char*>(bytes), size);
+    auto stem = context.zipWriter ? context.nextId("img") : "img-" + StableId(content);
+    auto filename = stem + "." + ImageMimeToExtension(mime);
+    bool ok = context.zipWriter
+                  ? context.writeResource(filename, bytes, size, &error)
+                  : Publish(fs::path(context.staticImgDir) / filename, content, &error);
+    if (ok) url = context.staticImgUrlPrefix + filename;
     else if (error.empty())
       error = "could not write image " + filename;
   };

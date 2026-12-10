@@ -230,7 +230,8 @@ Style Emitter::nodeStyle(const D2CNode& n, bool parentRow, bool image) {
     css["transform"] = n.transform;
     css["transform-origin"] = "0 0";
   }
-  if (n.opacity < 0.999f && n.kind != Kind::Placeholder) css["opacity"] = Number(n.opacity, 3);
+  if (n.opacity < 0.999f && (n.kind != Kind::Placeholder || image))
+    css["opacity"] = Number(n.opacity, 3);
   if (image) {
     switch (n.scaleMode) {
       case ScaleMode::None:
@@ -247,7 +248,8 @@ Style Emitter::nodeStyle(const D2CNode& n, bool parentRow, bool image) {
         break;
     }
   }
-  for (auto& kv : n.paint) css[kv.first] = kv.second;
+  if (!n.inkBounds)
+    for (auto& kv : n.paint) css[kv.first] = kv.second;
   return css;
 }
 std::string Emitter::stylesheet(const Style& root, const std::string& selector, float w) const {

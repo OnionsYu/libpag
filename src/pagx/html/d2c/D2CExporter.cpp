@@ -127,8 +127,10 @@ std::vector<fs::path> Destinations(const fs::path& requested, const std::vector<
   }
   return paths;
 }
-// Publish only complete HTML. The staging directory is owned by this writer, including on retry.
-bool Publish(const fs::path& path, const std::string& html, std::string* error) {
+}  // namespace
+namespace d2c {
+// A page and each of its disk resources become visible only after a complete write.
+bool Publish(const fs::path& path, std::string_view content, std::string* error) {
   std::error_code ec;
   fs::path stage;
   for (size_t i = 0;; ++i) {
@@ -136,9 +138,9 @@ bool Publish(const fs::path& path, const std::string& html, std::string* error) 
     if (fs::create_directory(stage, ec)) break;
     if (ec) return Fail(error, "cannot stage " + path.string() + ": " + ec.message());
   }
-  auto temp = stage / "page.html";
+  auto temp = stage / "content";
   std::ofstream out(temp, std::ios::binary);
-  out.write(html.data(), static_cast<std::streamsize>(html.size()));
+  out.write(content.data(), static_cast<std::streamsize>(content.size()));
   out.close();
   bool ok = out.good();
   if (ok) {
@@ -150,7 +152,7 @@ bool Publish(const fs::path& path, const std::string& html, std::string* error) 
   fs::remove(stage, ec);
   return ok;
 }
-}  // namespace
+}  // namespace d2c
 std::string HTMLExporter::ToD2CHTML(PAGXDocument& doc, const std::string& dir, HTMLOutputMode mode,
                                     const HTMLD2COptions& options, HTMLD2CReport* report,
                                     std::string* error) {
@@ -183,7 +185,7 @@ bool HTMLExporter::ToD2CFiles(PAGXDocument& doc, const std::string& filePath,
     if (!DiskContext(ctx, dir, error)) return false;
     HTMLD2CFrameReport stats;
     auto html = session.render(session.frames[i], HTMLOutputMode::FullDocument, ctx, stats);
-    if (html.empty() || !Publish(dst, html, error)) return false;
+    if (html.empty() || !d2c::Publish(dst, html, error)) return false;
     session.completed(std::move(stats));
     if (writtenFiles) writtenFiles->push_back(paths[i].string());
   }

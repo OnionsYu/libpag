@@ -29,6 +29,7 @@
 #include "pagx/nodes/SolidColor.h"
 #include "pagx/nodes/Stroke.h"
 #include "pagx/utils/ExporterUtils.h"
+#include "pagx/utils/ModifierResolver.h"
 #include "pagx/utils/StringParser.h"
 
 namespace pagx::d2c {
@@ -65,6 +66,7 @@ class SvgWriter {
   bool failed = false;
   std::string defs;
   std::unordered_set<const Layer*> active;
+  std::shared_ptr<PAGXDocument> scratch = {};
   bool tick() {
     if (++count > 1500) failed = true;
     return !failed;
@@ -148,7 +150,53 @@ class SvgWriter {
            Attr("stroke-linejoin", LineJoinToString(s->join)) +
            Attr("stroke-miterlimit", s->miterLimit);
   }
+  // Unpainted groups contribute paths to the following parent painter or boolean operation.
+  // Resolve modifiers in a scratch document so separate instances retain their original geometry.
+  bool collectGeometry(const Group* group, const Matrix& parent, ModifierResolver& resolver,
+                       std::vector<Element*>& out) {
+    if (!tick() || group->alpha != 1) return false;
+    auto matrix = parent * BuildGroupMatrix(group);
+    std::vector<Element*> contents;
+    for (auto* e : group->elements) {
+      if (!tick()) return false;
+      if (e->nodeType() == NodeType::Group) {
+        if (!collectGeometry(static_cast<const Group*>(e), Matrix{}, resolver, contents))
+          return false;
+      } else if (IsGeometry(e->nodeType()) || e->nodeType() == NodeType::Polystar ||
+                 e->nodeType() == NodeType::MergePath || e->nodeType() == NodeType::RoundCorner ||
+                 e->nodeType() == NodeType::TrimPath)
+        contents.push_back(e);
+      else
+        return false;
+    }
+    for (auto* e : resolver.resolve(contents))
+      if (IsGeometry(e->nodeType())) out.push_back(resolver.transformGeometry(e, matrix));
+    return true;
+  }
   std::string scope(const std::vector<Element*>& elements, bool contour) {
+    bool modifiers = std::any_of(elements.begin(), elements.end(), [](auto* e) {
+      auto t = e->nodeType();
+      return t == NodeType::MergePath || t == NodeType::RoundCorner || t == NodeType::TrimPath ||
+             t == NodeType::Polystar;
+    });
+    if (!modifiers) return paintScope(elements, contour);
+    if (!scratch) scratch = PAGXDocument::Make(1, 1);
+    ModifierResolver resolver(scratch.get());
+    std::vector<Element*> flat;
+    for (auto* e : elements) {
+      if (!tick() || e->nodeType() == NodeType::Repeater) {
+        failed = true;
+        return {};
+      }
+      if (e->nodeType() != NodeType::Group) flat.push_back(e);
+      else if (!collectGeometry(static_cast<const Group*>(e), Matrix{}, resolver, flat)) {
+        failed = true;
+        return {};
+      }
+    }
+    return paintScope(resolver.resolve(flat), contour);
+  }
+  std::string paintScope(const std::vector<Element*>& elements, bool contour) {
     std::vector<std::string> paths;
     std::string body;
     for (auto* e : elements) {
@@ -200,6 +248,10 @@ class SvgWriter {
       auto cid = id();
       defs += "<clipPath" + Attr("id", cid) + "><rect" + RectAttrs(l->scrollRect) + "/></clipPath>";
       body = "<g" + Attr("clip-path", "url(#" + cid + ")") + ">" + body + "</g>";
+      if (l->scrollRect.x != 0 || l->scrollRect.y != 0)
+        body = "<g" +
+               Attr("transform", MatrixCSS(Matrix::Translate(-l->scrollRect.x, -l->scrollRect.y))) +
+               ">" + body + "</g>";
     }
     auto m = flow ? BuildLayerMatrix(l) : converter.placement(l);
     m.tx -= origin.x;

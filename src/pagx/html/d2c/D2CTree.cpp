@@ -24,6 +24,7 @@
 #include "pagx/nodes/Composition.h"
 #include "pagx/nodes/Fill.h"
 #include "pagx/nodes/ImagePattern.h"
+#include "pagx/nodes/Rectangle.h"
 #include "pagx/nodes/Stroke.h"
 #include "pagx/nodes/Text.h"
 #include "pagx/utils/ExporterUtils.h"
@@ -106,7 +107,8 @@ D2CNode Collapse(D2CNode n) {
       (n.layout && !n.layout->padding.isZero()))
     return n;
   auto& c = n.children.front();
-  if ((n.layout && !c.flow) ||
+  if ((!n.component.empty() && !c.component.empty() && n.component != c.component) ||
+      (n.layout && !c.flow) ||
       (!n.layout && (std::abs(c.box.x) > 0.5f || std::abs(c.box.y) > 0.5f)) ||
       (n.widthType != Sizing::Hug && std::abs(n.box.width - c.box.width) > 1) ||
       (n.heightType != Sizing::Hug && std::abs(n.box.height - c.box.height) > 1) ||
@@ -151,7 +153,7 @@ D2CNode Converter::base(const Layer* l, Kind kind, bool flow, Point offset) {
   n.sourceId = l->id;
   n.kind = kind;
   n.flow = flow;
-  if (l->name == "__slot" || Metadata(l, "layout-slot") == "true") {
+  if (l->id.size() >= 6 && l->id.compare(l->id.size() - 6, 6, "__slot") == 0) {
     for (auto* c : l->children)
       if (visible(c) && ExportId(c->id)) {
         n.sourceId = c->id;
@@ -258,19 +260,43 @@ void Converter::imageSource(D2CNode& n, const Layer* l) {
 
 bool Converter::graphic(D2CNode& n, const Layer* l, const Stats& counts, Point offset) {
   auto& kids = expand(l).children;
-  bool decor = l->alpha < 0.7f || l->blendMode != BlendMode::Normal ||
+  bool decor = l->alpha < 0.7 || l->blendMode != BlendMode::Normal ||
                std::any_of(l->filters.begin(), l->filters.end(),
                            [](auto* f) { return f->nodeType() == NodeType::BlurFilter; });
   if (counts.images || (decor && !n.flow && !options.keepDecor)) {
     if (!counts.images && !paintsPixels(l)) return false;
     n.kind = Kind::Placeholder;
     n.largeImage = true;
-    if (counts.images) imageSource(n, l);
+    if (counts.images) {
+      imageSource(n, l);
+      // A raw bitmap cannot stand in for the composited appearance of a mask, overlay or filter.
+      auto* f = First<Fill>(l->contents, NodeType::Fill);
+      auto* pattern = FindImage(l->contents);
+      auto* geometry = FirstGeometry(l);
+      auto bounds = localBounds(l);
+      bool clipFits = !l->hasScrollRect || (l->scrollRect.x == 0 && l->scrollRect.y == 0 &&
+                                            Contains(l->scrollRect, bounds));
+      n.useImageAsset =
+          geometry &&
+          (geometry->nodeType() == NodeType::Rectangle ||
+           geometry->nodeType() == NodeType::Ellipse) &&
+          kids.empty() && !l->mask && !l->composition && l->filters.empty() && l->styles.empty() &&
+          clipFits && l->contents.size() == 2 && f && f->alpha == 1 &&
+          f->blendMode == BlendMode::Normal && pattern && pattern->matrix.isIdentity() &&
+          pattern->tileModeX == TileMode::Decal && pattern->tileModeY == TileMode::Decal &&
+          std::none_of(pattern->customData.begin(), pattern->customData.end(),
+                       [](const auto& kv) { return kv.first.rfind("paint-filter", 0) == 0; });
+    }
   } else if (kids.empty() && !First<Element>(l->contents, NodeType::Repeater) &&
              (l->composition || FirstGeometry(l))) {
     n.kind = Kind::Shape;
     auto r = localBounds(l);
-    n.paint = paint(l, r, true);
+    if (design && r.width < 1 && r.height < 1 && !std::isfinite(l->width) &&
+        !std::isfinite(l->height)) {
+      auto ink = GeometryBounds(FirstGeometry(PaintSource(l)));
+      if (ink && (ink->width >= 1 || ink->height >= 1)) n.inkBounds = ink;
+    }
+    n.paint = paint(l, n.inkBounds.value_or(r), true);
     if (!n.paint.empty()) {
       auto m = placement(l);
       if (!Translation(m) && !n.flow) {
@@ -295,16 +321,75 @@ bool Converter::graphic(D2CNode& n, const Layer* l, const Stats& counts, Point o
     auto it = n.paint.find("border-radius");
     if (it != n.paint.end()) leaf.insert(*it);
     n.paint = std::move(leaf);
+    if (n.useImageAsset) {
+      auto* g = FirstGeometry(l);
+      if (g->nodeType() == NodeType::Ellipse) n.paint["border-radius"] = "50%";
+      else if (auto r = static_cast<const Rectangle*>(g)->roundness; r > 0)
+        n.paint["border-radius"] = Pixels(r);
+    }
   }
   if (!counts.images && options.svgIcons && !(decor && !n.flow && !options.keepDecor)) {
     n.svg = svg(l);
     if (n.svg) n.paint.clear();
-    else
+    else {
       ++diagnostics->svgFallbacks;
+      diagnostics->diagnostics.push_back("vector export fallback: " + l->id);
+    }
   }
   return true;
 }
 
+// An ordinary PAGX layer may contain both painters and child layers. Keep original resources
+// and resolved element geometry, splitting its paint list at the same two phases as HTMLWriter.
+namespace {
+bool SelectPaint(PAGXDocument& scratch, const std::vector<Element*>& elements, LayerPlacement phase,
+                 std::vector<Element*>& selected) {
+  bool paints = false, hasPainter = false, hasText = false;
+  for (auto* e : elements) {
+    if (e->nodeType() == NodeType::Fill || e->nodeType() == NodeType::Stroke) {
+      hasPainter = true;
+      auto placement = e->nodeType() == NodeType::Fill ? static_cast<Fill*>(e)->placement
+                                                       : static_cast<Stroke*>(e)->placement;
+      if (placement != phase) continue;
+      paints = true;
+    } else if (e->nodeType() == NodeType::Group || e->nodeType() == NodeType::TextBox) {
+      auto* group = static_cast<Group*>(e);
+      std::vector<Element*> children;
+      if (!SelectPaint(scratch, group->elements, phase, children)) {
+        // An unpainted group contributes geometry to the enclosing scope's painter.
+        if (!HasPaint(group->elements) && TextSize(group->elements) == 0) selected.push_back(e);
+        continue;
+      }
+      Group* view;
+      if (e->nodeType() == NodeType::TextBox) {
+        auto* tb = scratch.makeNode<TextBox>();
+        *tb = *static_cast<TextBox*>(e);
+        view = tb;
+      } else {
+        view = scratch.makeNode<Group>();
+        *view = *group;
+      }
+      view->elements = std::move(children);
+      e = view;
+      paints = true;
+    } else if (e->nodeType() == NodeType::Text)
+      hasText = true;
+    selected.push_back(e);
+  }
+  return paints || (!hasPainter && hasText && phase == LayerPlacement::Background);
+}
+}  // namespace
+void Converter::buildPaintPhase(std::vector<D2CNode>& out, const Layer* l, LayerPlacement phase,
+                                Point offset, float parentWidth) {
+  if (!paintScopes) paintScopes = PAGXDocument::Make(1, 1);
+  std::vector<Element*> selected;
+  if (!SelectPaint(*paintScopes, l->contents, phase, selected)) return;
+  auto* view = paintScopes->makeNode<Layer>();
+  view->name = l->name;
+  view->id = l->id;
+  view->contents = std::move(selected);
+  build(out, view, false, offset, parentWidth);
+}
 void Converter::build(std::vector<D2CNode>& out, const Layer* l, bool flow, Point offset,
                       float pw) {
   if (!visible(l)) return;
@@ -352,6 +437,7 @@ void Converter::build(std::vector<D2CNode>& out, const Layer* l, bool flow, Poin
   }
   auto counts = stats(l);
   const bool expandComposition = !design && l->composition && !l->composition->layers.empty();
+  bool splitPaint = !design && !l->contents.empty() && (expandComposition || !ex.children.empty());
   if (!counts.text && !expandComposition) {
     auto icons = std::count_if(ex.children.begin(), ex.children.end(),
                                [](auto c) { return c.inLayout && FlowItem(c.layer); });
@@ -372,7 +458,18 @@ void Converter::build(std::vector<D2CNode>& out, const Layer* l, bool flow, Poin
     out.push_back(std::move(n));
     return;
   }
-  n.paint = paint(l, r, false);
+  if (splitPaint || expandComposition) {
+    // The painted children carry their own fills and strokes. Apply layer effects once to the group.
+    if (!l->styles.empty() || !l->filters.empty()) {
+      if (!paintScopes) paintScopes = PAGXDocument::Make(1, 1);
+      auto* shell = paintScopes->makeNode<Layer>();
+      shell->styles = l->styles;
+      shell->filters = l->filters;
+      n.paint = paint(shell, r, false);
+    }
+  } else {
+    n.paint = paint(l, r, false);
+  }
   auto clipBounds = l->hasScrollRect ? l->scrollRect : r;
   if (ex.clip) {
     for (auto child : ex.children)
@@ -384,7 +481,7 @@ void Converter::build(std::vector<D2CNode>& out, const Layer* l, bool flow, Poin
   }
   if (!flow && !ex.layout && n.paint.empty() && !n.clip && !l->mask && n.blend.empty() &&
       n.opacity >= 0.999f && Translation(m) && n.component.empty() && !ownText &&
-      !expandComposition) {
+      !expandComposition && !splitPaint) {
     for (auto c : ex.children) build(out, c.layer, false, {offset.x + m.tx, offset.y + m.ty}, pw);
     return;
   }
@@ -399,18 +496,21 @@ void Converter::build(std::vector<D2CNode>& out, const Layer* l, bool flow, Poin
     n.box.width = l->scrollRect.width;
     n.box.height = l->scrollRect.height;
   }
-  if (!Translation(m) && !flow) {
+  // Design containers use the parent-space box to lay out their descendants.
+  // Native PAGX containers keep their local transform instead.
+  if (!design && !Translation(m) && !flow) {
     n.box = {0, 0, r.width, r.height};
     m.tx += offset.x;
     m.ty += offset.y;
     n.transform = MatrixCSS(m);
   }
+  if (splitPaint)
+    buildPaintPhase(n.children, l, LayerPlacement::Background, childOffset, n.box.width);
   if (expandComposition) {
     // The instance owns positioning. Its referenced layers retain their composition-local coordinates.
-    n.paint = l->contents.empty() ? Style{} : n.paint;
     for (auto* c : l->composition->layers) build(n.children, c, false, childOffset, n.box.width);
   }
-  if (ownText) {
+  if (ownText && !splitPaint) {
     auto t = base(l, Kind::Text, false, {});
     t.box = {0, 0, r.width, r.height};
     t.component.clear();
@@ -438,9 +538,12 @@ void Converter::build(std::vector<D2CNode>& out, const Layer* l, bool flow, Poin
       build(n.children, c.layer, n.layout && c.inLayout && FlowItem(c.layer), childOffset,
             n.box.width);
   }
+  size_t beforeForeground = n.children.size();
+  if (splitPaint)
+    buildPaintPhase(n.children, l, LayerPlacement::Foreground, childOffset, n.box.width);
   if (n.children.empty() && n.paint.empty()) return;
   n.flowText = HasFlowText(n);
-  if (!n.layout) Flowify(n, false, *diagnostics);
+  if (!n.layout && beforeForeground == n.children.size()) Flowify(n, false, *diagnostics);
   n.fits = Fits(n);
   out.push_back(Collapse(std::move(n)));
 }
@@ -457,6 +560,8 @@ D2CNode Converter::buildPage(const Frame& frame, HTMLD2CFrameReport& report) {
   Point offset = {-frame.bounds.x, -frame.bounds.y};
   if (frame.layer) {
     auto* l = frame.layer;
+    page.component = Metadata(l, "component-id");
+    if (!page.component.empty()) page.componentName = l->name;
     page.pageOffset = base(l, Kind::Box, false, {}).pageOffset;
     auto& ex = expand(l);
     page.paint = paint(l, frame.bounds, false);
