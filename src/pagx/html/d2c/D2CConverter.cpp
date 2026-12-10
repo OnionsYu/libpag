@@ -1,0 +1,240 @@
+/////////////////////////////////////////////////////////////////////////////////////////////////
+//
+//  Tencent is pleased to support the open source community by making libpag available.
+//
+//  Copyright (C) 2026 Tencent. All rights reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file
+//  except in compliance with the License. You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  unless required by applicable law or agreed to in writing, software distributed under the
+//  license is distributed on an "as is" basis, without warranties or conditions of any kind,
+//  either express or implied. see the license for the specific language governing permissions
+//  and limitations under the license.
+//
+/////////////////////////////////////////////////////////////////////////////////////////////////
+
+#include "pagx/html/d2c/D2CConverter.h"
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include "pagx/nodes/Composition.h"
+#include "pagx/nodes/Fill.h"
+#include "pagx/nodes/Gradient.h"
+#include "pagx/nodes/Rectangle.h"
+#include "pagx/nodes/SolidColor.h"
+#include "pagx/utils/ExporterUtils.h"
+
+namespace pagx::d2c {
+namespace {
+bool LayoutWrapper(const Layer* l) {
+  return l->name == "__layout" && l->layout != LayoutMode::None;
+}
+bool Big(const Layer* l) {
+  return l->width >= 320 && l->height >= 320;
+}
+
+bool OpaquePaint(const ColorSource* source) {
+  if (!source) return false;
+  if (source->nodeType() == NodeType::SolidColor)
+    return static_cast<const SolidColor*>(source)->color.alpha == 1;
+  if (source->nodeType() != NodeType::LinearGradient &&
+      source->nodeType() != NodeType::RadialGradient)
+    return false;
+  const auto& stops = static_cast<const Gradient*>(source)->colorStops;
+  return !stops.empty() &&
+         std::all_of(stops.begin(), stops.end(), [](auto* s) { return s && s->color.alpha == 1; });
+}
+
+// Return only area for which the actual painter proves full coverage. Layer bounds can
+// extend beyond its geometry (including transparent corners, masks and effects).
+std::optional<Rect> Cover(const Layer* l) {
+  if (l->alpha != 1 || l->blendMode != BlendMode::Normal || l->mask || l->hasScrollRect ||
+      !l->filters.empty() || !l->styles.empty() || HasLayer3DTransform(l))
+    return {};
+  auto* source = l;
+  if (l->composition && l->contents.empty() && l->composition->layers.size() == 1) {
+    source = l->composition->layers.front();
+    if (!source || !source->visible || source->alpha != 1 || source->mask ||
+        source->hasScrollRect || !source->styles.empty() || !source->filters.empty() ||
+        source->blendMode != BlendMode::Normal || !BuildLayerMatrix(source).isIdentity())
+      return {};
+  }
+  if (source->contents.size() != 2 || source->contents[0]->nodeType() != NodeType::Rectangle ||
+      source->contents[1]->nodeType() != NodeType::Fill)
+    return {};
+  auto* rect = static_cast<const Rectangle*>(source->contents[0]);
+  auto* fill = static_cast<const Fill*>(source->contents[1]);
+  if (rect->roundness != 0 || fill->alpha != 1 || fill->blendMode != BlendMode::Normal ||
+      !OpaquePaint(fill->color))
+    return {};
+  return GeometryBounds(rect);
+}
+
+bool SimpleExtent(const Layer* l) {
+  // Expanded strokes, filters and instances can paint outside their layout box.
+  if (l->composition || !l->filters.empty() || !l->styles.empty() || HasLayer3DTransform(l))
+    return false;
+  for (auto* e : l->contents) {
+    auto type = e->nodeType();
+    if (type != NodeType::Rectangle && type != NodeType::Ellipse && type != NodeType::Path &&
+        type != NodeType::Fill)
+      return false;
+  }
+  return std::all_of(l->children.begin(), l->children.end(), SimpleExtent);
+}
+}  // namespace
+
+Converter::Converter(const PAGXDocument& document, const HTMLD2COptions& config)
+    : doc(document), options(config) {
+  CollectMaskReferenceLayers(doc, &masks);
+  std::vector<const Layer*> pending(doc.layers.begin(), doc.layers.end());
+  while (!pending.empty()) {
+    auto* l = pending.back();
+    pending.pop_back();
+    if (!l) continue;
+    design = design || !Metadata(l, "node-type").empty() || LayoutWrapper(l);
+    pending.insert(pending.end(), l->children.begin(), l->children.end());
+  }
+  for (auto& n : doc.nodes) {
+    if (n->nodeType() != NodeType::Layer) continue;
+    auto* l = static_cast<const Layer*>(n.get());
+    if (!l->includeInLayout && Metadata(l, "stack-positioning") == "auto") ++conflicts;
+  }
+  if (options.cullOccluded) cull();
+}
+
+bool Converter::visible(const Layer* layer) const {
+  return layer && layer->visible && layer->alpha > 0.001f && masks.count(layer) == 0 &&
+         occluded.count(layer) == 0;
+}
+
+const Expanded& Converter::expand(const Layer* l) {
+  if (auto it = expanded.find(l); it != expanded.end()) return it->second;
+  Expanded result;
+  result.layout = l->layout != LayoutMode::None ? l : nullptr;
+  result.clip = l->hasScrollRect || l->clipToBounds;
+  for (auto* c : l->children) {
+    if (!visible(c)) continue;
+    if (design && LayoutWrapper(c)) {
+      result.layout = c;
+      for (auto* g : c->children)
+        if (visible(g)) result.children.push_back({g, true});
+    } else if (design && c->name == "__clip" &&
+               (c->hasScrollRect || c->clipToBounds || c->mask ||
+                (c->id.find("__clip") != std::string::npos && !c->children.empty()))) {
+      result.clip = true;
+      const auto& next = expand(c);
+      if (!result.layout) result.layout = next.layout;
+      result.children.insert(result.children.end(), next.children.begin(), next.children.end());
+    } else
+      result.children.push_back({c, l->layout != LayoutMode::None});
+  }
+  return expanded.emplace(l, std::move(result)).first->second;
+}
+
+void Converter::cull() {
+  std::unordered_set<const Layer*> marks;
+  for (auto& n : doc.nodes) {
+    if (n->nodeType() != NodeType::Layer) continue;
+    const auto* l = static_cast<const Layer*>(n.get());
+    bool flowParent = l->layout != LayoutMode::None || !Metadata(l, "stack-mode").empty();
+    for (size_t j = 1; j < l->children.size(); ++j) {
+      auto* upper = l->children[j];
+      if (!visible(upper) || (flowParent && FlowItem(upper)) || !Translation(placement(upper)))
+        continue;
+      auto cover = Cover(upper);
+      if (!cover) continue;
+      auto area = MapBounds(placement(upper), *cover);
+      for (size_t i = 0; i < j; ++i) {
+        auto* lower = l->children[i];
+        if (!visible(lower) || (flowParent && FlowItem(lower)) || !SimpleExtent(lower)) continue;
+        auto box = subtreeExtent(lower);
+        for (auto* e : lower->contents) {
+          auto b = GeometryBounds(e);
+          if (b && !Contains(localBounds(lower), *b)) {
+            box = {};
+            break;
+          }
+        }
+        if (l->hasScrollRect) {
+          auto clip = l->scrollRect;
+          box = Rect::MakeLTRB(std::max(box.x, clip.x), std::max(box.y, clip.y),
+                               std::min(Right(box), Right(clip)),
+                               std::min(Bottom(box), Bottom(clip)));
+        }
+        if (!box.isEmpty() && Contains(area, box)) marks.insert(lower);
+      }
+    }
+  }
+  occluded = std::move(marks);
+  expanded.clear();
+  bounds.clear();
+  extents.clear();
+}
+
+std::vector<Frame> Converter::frames(std::string* error) {
+  std::vector<const Layer*> candidates;
+  auto level = [&](const std::vector<Layer*>& children) {
+    std::vector<const Layer*> out;
+    for (auto* l : children)
+      if (visible(l)) {
+        if (LayoutWrapper(l)) {
+          for (auto* c : l->children)
+            if (visible(c)) out.push_back(c);
+        } else
+          out.push_back(l);
+      }
+    return out;
+  };
+  if (design) {
+    std::unordered_set<const Layer*> seen;
+    std::function<void(const std::vector<Layer*>&)> scan = [&](const auto& children) {
+      auto nodes = level(children);
+      bool marked = std::any_of(nodes.begin(), nodes.end(),
+                                [](auto* l) { return Metadata(l, "node-type") == "15"; });
+      if (marked)
+        for (auto* l : nodes) {
+          auto& type = Metadata(l, "node-type");
+          if ((type == "15" || (Big(l) && (type == "4" || type == "16"))) && seen.insert(l).second)
+            candidates.push_back(l);
+        }
+      for (auto* l : nodes) scan(l->children);
+    };
+    scan(doc.layers);
+    if (candidates.empty()) {
+      auto top = level(doc.layers);
+      while (top.size() == 1) {
+        auto next = level(top.front()->children);
+        if (next.empty() || !std::all_of(next.begin(), next.end(), Big)) break;
+        top = std::move(next);
+      }
+      for (auto* l : top)
+        if (Metadata(l, "node-type") != "13") candidates.push_back(l);
+    }
+  }
+  if (candidates.empty() &&
+      std::any_of(doc.layers.begin(), doc.layers.end(), [&](auto* l) { return visible(l); }))
+    candidates.push_back(nullptr);
+  std::vector<Frame> selected;
+  for (size_t i = 0; i < candidates.size(); ++i) {
+    auto* l = candidates[i];
+    auto name = l ? l->name : "page";
+    if ((!options.frameName.empty() && name != options.frameName) ||
+        (options.frameIndex && options.frameIndex != i + 1))
+      continue;
+    auto box = l ? localBounds(l) : Rect{0, 0, doc.width, doc.height};
+    if (!std::isfinite(box.width) || !std::isfinite(box.height) || box.isEmpty()) {
+      if (error)
+        *error = "invalid dimensions for frame " + std::to_string(i + 1) + " '" + name + "'";
+      return {};
+    }
+    selected.push_back({l, name, box, i + 1});
+  }
+  if (selected.empty() && error) *error = "no matching D2C frame";
+  return selected;
+}
+
+}  // namespace pagx::d2c
