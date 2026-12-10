@@ -19,10 +19,13 @@
 #include <filesystem>
 #include <fstream>
 #include "base/PAGTest.h"
+#include "cli/CommandExport.h"
 #include "pagx/HTMLExporter.h"
 #include "pagx/PAGXImporter.h"
 #include "pagx/html/d2c/D2CConverter.h"
+#include "utils/CliTestUtils.h"
 #include "utils/PAGXImageTestUtils.h"
+#include "utils/PAGXTestUtils.h"
 #include "utils/ProjectPath.h"
 #include "utils/ZipTestUtils.h"
 
@@ -239,5 +242,26 @@ CLI_TEST(PAGXHTMLD2CTest, LocalAssetAndFailedPublication) {
   EXPECT_TRUE(exportTo(dir / "occupied").empty());
   EXPECT_FALSE(error.empty());
   EXPECT_TRUE(report.frames.empty());
+}
+CLI_TEST(PAGXHTMLD2CTest, ExportCommandDispatchAndValidation) {
+  namespace fs = std::filesystem;
+  fs::path dir = ProjectPath::Absolute("test/out/D2CCli");
+  fs::create_directories(dir);
+  auto src = (dir / "design.pagx").string();
+  auto dst = (dir / "page.html").string();
+  std::ofstream(src)
+      << R"(<pagx width="375" height="160"><Layer><Text text="Design"/></Layer></pagx>)";
+  auto run = [&](std::vector<std::string> flags) {
+    std::vector<std::string> args = {"export", "--input", src, "--output", dst};
+    args.insert(args.end(), flags.begin(), flags.end());
+    return CallRun(pagx::cli::RunExport, std::move(args));
+  };
+  ASSERT_EQ(run({"--html-profile", "d2c", "--html-fit", "vw", "--html-names", "--html-report"}), 0);
+  EXPECT_NE(ReadTextFile(dst).find("var(--u)"), std::string::npos);
+  EXPECT_NE(run({"--html-fit", "rem"}), 0);
+  EXPECT_NE(run({"--format", "svg", "--html-profile", "d2c"}), 0);
+  EXPECT_NE(run({"--html-profile", "d2c", "--html-frame-index", "0"}), 0);
+  EXPECT_NE(run({"--html-profile", "d2c", "--html-fit", "missing"}), 0);
+  EXPECT_NE(run({"--html-profile", "d2c", "--html-frame", "unmatched"}), 0);
 }
 }  // namespace pag
