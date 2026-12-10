@@ -1,0 +1,241 @@
+/**
+ * Run from the repository root. See src/pagx/html/d2c/README.md for input formats.
+ * The comparison writes the differences for inspection. Missing text and broken references fail.
+ */
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const puppeteer = require('puppeteer');
+
+async function openPage(browser, file, width) {
+  const page = await browser.newPage();
+  try {
+    await page.setViewport({ width, height: 900, deviceScaleFactor: 1 });
+    await page.goto(pathToFileURL(path.resolve(file)).href);
+    await page.evaluate(() => document.fonts.ready);
+    return page;
+  } catch (error) {
+    await page.close();
+    throw error;
+  }
+}
+
+async function snapshot(browser, file, width, screenshot) {
+  const page = await openPage(browser, file, width);
+  try {
+    const result = await page.evaluate(() => {
+      const tree = [], anchors = [], broken = [];
+      const occurrences = new Map();
+      const properties = ['position', 'display', 'fontSize', 'fontWeight', 'lineHeight',
+        'whiteSpace', 'textAlign', 'color', 'backgroundColor', 'flexDirection', 'alignItems',
+        'justifyContent', 'marginLeft', 'marginTop', 'padding', 'borderRadius', 'overflow'];
+      function visit(el, parent) {
+        const { localName: tag, dataset: data } = el;
+        const textElement = el.matches('p,h1,h2,h3,h4,h5,h6,span,input');
+        const text = textElement ? (tag === 'input' ? el.placeholder : el.textContent) : '';
+        const ph = el.hasAttribute('data-ph') ? [data.nodeId, data.export, data.ph, data.src] : null;
+        const index = tree.length;
+        const box = el.getBoundingClientRect();
+        const style = getComputedStyle(el);
+        tree.push({ tag, parent, text, component: data.compId, name: data.name, ph,
+          box: [box.x, box.y, box.width, box.height],
+          style: Object.fromEntries(properties.map(key => [key, style[key]])) });
+        function anchor(kind, value) {
+          const key = JSON.stringify([kind, value]);
+          const count = (occurrences.get(key) || 0) + 1;
+          occurrences.set(key, count);
+          anchors.push({ kind, key: key + ':' + count, index });
+        }
+        if (textElement && !el.parentElement.closest('p,h1,h2,h3,h4,h5,h6,span')) anchor('text', text);
+        if (ph && data.nodeId) anchor('ph', data.nodeId);
+        if (data.compId) anchor('component', data.compId);
+        for (const child of el.children) visit(child, index);
+      }
+      visit(document.querySelector('.page'), -1);
+      function checkReferences(root) {
+        for (const el of root.querySelectorAll('use,img,[fill],[stroke],[mask],[clip-path]')) {
+          if (el.localName === 'img' && (!el.complete || !el.naturalWidth)) {
+            // Template content is inert until instantiated.
+            if (el.isConnected) broken.push(el.src);
+          }
+          for (const name of ['href', 'fill', 'stroke', 'mask', 'clip-path']) {
+            const value = el.getAttribute(name) || '';
+            const match = /^#(.+)$/.exec(name === 'href' ? value : '') || /^url\(#(.+)\)$/.exec(value);
+            if (match && !document.getElementById(match[1])) broken.push(value);
+          }
+        }
+      }
+      checkReferences(document);
+      for (const template of document.querySelectorAll('template')) checkReferences(template.content);
+      return { tree, anchors, broken };
+    });
+    if (screenshot) await page.screenshot({ path: screenshot, fullPage: true });
+    return result;
+  } finally {
+    await page.close();
+  }
+}
+
+function compare(reference, native) {
+  const index = snapshot => new Map(snapshot.anchors.map(a => [a.key, a]));
+  const a = index(reference), b = index(native);
+  const missing = [], extra = [], geometry = [], styles = [];
+  for (const [key, anchor] of a) {
+    if (!b.has(key)) {
+      missing.push(anchor);
+      continue;
+    }
+    const left = reference.tree[anchor.index], right = native.tree[b.get(key).index];
+    const delta = Math.max(...left.box.map((v, i) => Math.abs(v - right.box[i])));
+    if (delta > 0.5) geometry.push({ key, delta, reference: left.box, native: right.box });
+    const changed = Object.keys(left.style).filter(k => left.style[k] !== right.style[k]);
+    if (changed.length) styles.push({ key, changed });
+  }
+  for (const [key, anchor] of b) if (!a.has(key)) extra.push(anchor);
+  const structure = s => s.tree.map(n => [n.tag, n.parent, n.text, n.component, n.ph]);
+  const equalTree = JSON.stringify(structure(reference)) === JSON.stringify(structure(native));
+  return { equalTree, missing, extra, geometry, styles };
+}
+
+async function corpus(browser, args) {
+  const [nativeDir, referenceDir, out, flag] = args;
+  assert(out && (!flag || flag === '--screenshots'), 'compare NATIVE_DIR REFERENCE_DIR OUT [--screenshots]');
+  fs.mkdirSync(out, { recursive: true });
+  const summary = [];
+  let failures = 0;
+  for (const mode of ['default', 'svg']) {
+    const pages = dir => fs.readdirSync(path.join(dir, mode)).filter(f => f.endsWith('.html')).sort();
+    const files = pages(nativeDir);
+    assert(files.length > 0);
+    assert.deepEqual(files, pages(referenceDir), mode + ' page selection');
+    for (const file of files) {
+      const stem = path.basename(file, '.html');
+      const reports = dir => fs.readFileSync(path.join(dir, mode, stem + '.log'), 'utf8');
+      const nativeFrame = /^frame=(.*?) width=([\d.]+) height=([\d.]+) fit=(\w+)/m.exec(reports(nativeDir));
+      const referenceFrame = /^画板: (.*?)\s+([\d.]+)x([\d.]+)\s+适配: (\w+)/m.exec(reports(referenceDir));
+      assert(nativeFrame && referenceFrame, stem + ' needs both --report logs');
+      assert.equal(nativeFrame[1], referenceFrame[1], file);
+      assert.equal(nativeFrame[4], referenceFrame[4], file);
+      for (let i = 2; i <= 3; i++) assert(Math.abs(nativeFrame[i] - referenceFrame[i]) <= 0.01, file);
+      for (const width of new Set([Math.round(Number(nativeFrame[2])), 375])) {
+        const prefix = path.join(out, mode + '-' + stem + '-' + width);
+        const capture = (dir, label) => snapshot(browser, path.join(dir, mode, file), width,
+          flag ? prefix + '-' + label + '.png' : undefined);
+        const reference = await capture(referenceDir, 'mjs');
+        const native = await capture(nativeDir, 'cpp');
+        const diff = compare(reference, native);
+        const textChanges = [...diff.missing, ...diff.extra].filter(a => a.kind === 'text').length;
+        failures += textChanges + native.broken.length;
+        const row = { mode, frame: stem, width, equalTree: diff.equalTree, textChanges,
+          missing: diff.missing.length, extra: diff.extra.length, geometry: diff.geometry.length,
+          maxDelta: Math.max(0, ...diff.geometry.map(e => e.delta)), broken: native.broken.length };
+        summary.push(row);
+        console.log(JSON.stringify(row));
+        fs.writeFileSync(prefix + '.json', JSON.stringify({ row, diff, reference, native }));
+      }
+    }
+  }
+  fs.writeFileSync(path.join(out, 'summary.json'), JSON.stringify(summary, null, 2));
+  assert.equal(failures, 0, 'text or resource differences; inspect the case reports');
+}
+
+async function responsive(browser, args) {
+  const [cli, fragmentPair, out] = args;
+  assert(out, 'responsive PAGX_CLI FRAGMENT_PAIR OUTPUT_DIR');
+  fs.mkdirSync(out, { recursive: true });
+  const near = (v, expected) => assert(Math.abs(v - expected) <= 0.5, v + ' differs from ' + expected);
+  const page = await openPage(browser, fragmentPair, 900);
+  try {
+    const values = await page.evaluate(() => {
+      const [a, b] = document.querySelectorAll('[data-pagx-d2c]');
+      const box = e => e.getBoundingClientRect();
+      const offset = root => box(root.querySelectorAll('p')[1]).top - box(root).top;
+      const before = [offset(a), offset(b)];
+      a.querySelector('p').textContent = 'Change the text length. '.repeat(30);
+      const ids = Array.from(document.querySelectorAll('[id]'), e => e.id);
+      return { before, after: [offset(a), offset(b)],
+        widths: [a, b].map(root => box(root.querySelector('.page')).width),
+        font: getComputedStyle(document.documentElement).fontSize,
+        hostMargin: getComputedStyle(document.querySelector('#host')).marginTop,
+        unique: ids.length === new Set(ids).size,
+        local: [a, b].every(root => Array.from(root.querySelectorAll('use')).every(
+          use => root.contains(document.getElementById(use.getAttribute('href').slice(1))))) };
+    });
+    near(values.widths[0], 240);
+    near(values.widths[1], 375);
+    assert(values.after[0] > values.before[0] + 100);
+    near(values.after[1], values.before[1]);
+    assert.equal(values.font, '19px');
+    assert(parseFloat(values.hostMargin) > 0 && values.unique && values.local);
+  } finally {
+    await page.close();
+  }
+  const layoutSource = path.join(out, 'layout.pagx');
+  const layoutPage = path.join(out, 'layout.html');
+  fs.writeFileSync(layoutSource, `<pagx width="320" height="180">
+    <Layer name="Layout" width="320" height="180" data-node-type="15" layout="vertical" gap="-4">
+      <Layer width="100" height="20" data-node-type="13"><TextBox width="100" lineHeight="20" data-max-lines="1" data-text-truncation="1"><Text text="Short" fontSize="16"/></TextBox></Layer>
+      <Layer width="100" height="30" scrollRect="0,0,100,30" data-component-id="viewport" layout="vertical">
+        <Layer width="100" height="20" data-node-type="13"><TextBox width="100" lineHeight="20"><Text text="Body text" fontSize="16"/></TextBox></Layer>
+        <Layer width="50" height="20" data-node-type="13" includeInLayout="false" x="80" y="30"><Text text="Edge" fontSize="16"/></Layer>
+      </Layer>
+    </Layer></pagx>`);
+  execFileSync(cli, ['export', '--html-profile', 'd2c', '--html-fit', 'none',
+    '--input', layoutSource, '--output', layoutPage]);
+  const layout = await openPage(browser, layoutPage, 375);
+  try {
+    const dimensions = await layout.evaluate(() => {
+      const single = document.querySelector('.page p');
+      const clip = document.querySelector('[data-comp-id="viewport"]');
+      const text = clip.querySelector('p');
+      const before = single.offsetHeight;
+      single.textContent = 'Long single-line title '.repeat(40);
+      text.textContent = 'Wrapped body '.repeat(30);
+      return { before, after: single.offsetHeight, ellipsis: getComputedStyle(single).textOverflow,
+        truncated: single.scrollWidth > single.clientWidth, clipped: getComputedStyle(clip).overflow,
+        window: clip.clientHeight, body: clip.scrollHeight,
+        gap: clip.getBoundingClientRect().top - single.getBoundingClientRect().bottom };
+    });
+    near(dimensions.gap, -4);
+    near(dimensions.after, dimensions.before);
+    near(dimensions.window, 30);
+    assert.equal(dimensions.ellipsis, 'ellipsis');
+    assert.equal(dimensions.clipped, 'hidden');
+    assert(dimensions.truncated && dimensions.body > dimensions.window);
+  } finally {
+    await layout.close();
+  }
+  for (const design of [750, 751]) {
+    const src = path.join(out, design + '.pagx');
+    fs.writeFileSync(src, '<pagx width="' + design + '" height="100"><Layer><Text text="Fit"/></Layer></pagx>');
+    for (const fit of ['auto', 'rem', 'vw', 'scale', 'zoom', 'none']) {
+      const dst = path.join(out, design + '-' + fit + '.html');
+      execFileSync(cli, ['export', '--html-profile', 'd2c', '--html-fit', fit, '--input', src, '--output', dst]);
+      for (const viewport of [375, 1000]) {
+        const fitPage = await openPage(browser, dst, viewport);
+        try {
+          const actual = await fitPage.$eval('.page', el => el.getBoundingClientRect().width);
+          near(actual, fit === 'none' ? design : Math.min(viewport, design));
+        } finally {
+          await fitPage.close();
+        }
+      }
+    }
+  }
+  console.log('Passed fragment isolation, text reflow, ellipsis, clipping, negative gap and 24 viewport/fit checks.');
+}
+
+async function main() {
+  const [mode, ...args] = process.argv.slice(2);
+  assert(mode === 'compare' || mode === 'responsive', 'expected compare or responsive');
+  const browser = await puppeteer.launch({ headless: true, args: ['--no-sandbox', '--hide-scrollbars'] });
+  try {
+    if (mode === 'compare') await corpus(browser, args);
+    else await responsive(browser, args);
+  } finally {
+    await browser.close();
+  }
+}
+main().catch(error => { console.error(error); process.exitCode = 1; });
