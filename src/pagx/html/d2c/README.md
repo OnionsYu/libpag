@@ -114,7 +114,7 @@ JS
 )
 ```
 
-## 6. 原生实现验收
+## 6. 迁移前的原生实现验收（43fcbfc40）
 
 使用上表的 10 份输入，各导出默认配置和 `--html-svg-icons --html-templates --html-names` 配置。两轮的画板名称、尺寸和适配模式均与 MJS 一致。默认配置逐页的占位数量、源 ID 和定位冲突数一致。
 
@@ -171,6 +171,16 @@ JS
 
 可见元素通过 `data-pagx-source-ref` 关联定义，`data-pagx-owner` 标识该画板内的输出出现位置，`data-pagx-instance-path` 按外到内记录展开合成的实例。组件的实例层名称见 `data-name`，主组件名称见 `data-component-name`，属性取值见 `data-component-properties`。折叠到子元素上的组件可通过 `data-pagx-component-ref` 找到原实例。回填图片时读取占位上的 `data-node-id` 和 `data-export`，原始插槽标识从其来源定义读取。源码映射在默认 HTML、片段和 ZIP 中均可用。
 
+例如，下列两个可见元素分别对应组件实例和文本图层。组件实例携带主组件名称和当前属性值。
+
+```html
+<div data-node-id="12:11" data-name="Toolbar instance" data-node-type="4"
+     data-component-id="12:80" data-component-name="Toolbar master"
+     data-component-properties="{&quot;kind&quot;:&quot;primary&quot;}">
+  <p data-node-id="12:23" data-name="Brand label" data-node-type="13">Brand</p>
+</div>
+```
+
 ### CSS 颜色变量（#4907）
 
 D2C 按画笔、共享颜色源的优先级读取 `data-css-color`，渐变色标可单独绑定。支持 `var(--name)`、带颜色或嵌套变量的 fallback，以及单条 `color`、`background-color`、`fill`、`stroke` 或 `stop-color` 声明。例如文本画笔的 `data-css-color="color: var(--brand, #334455)"` 在样式表中输出 `color: var(--brand, #334455)`。独立画笔透明度与变量解析后的颜色透明度相乘。依赖主题的 SVG 在实例中定义渐变，修改某一实例上的变量只影响该实例。
@@ -180,3 +190,9 @@ D2C 按画笔、共享颜色源的优先级读取 `data-css-color`，渐变色�
 隐藏层和总层透明度为零的层在可见 DOM 中省略，正透明度保留。被引用的蒙版只参与蒙版绘制。参与显式 Flex 容器的省略层保留匿名、不可交互的布局项，使用该层的已测尺寸、权重和交叉轴约束，父容器继续处理间距与内边距。脱离布局的省略层无需占位。若设计元数据标记 auto 而 PAGX 显式指定 includeInLayout=false，省略层按原生布局排除。模板中的源定义通过 `data-pagx-omitted` 区分 hidden、zero-opacity、mask、covered。
 
 同一绘制栈内，后绘制的普通不透明直角矩形须完全覆盖前层的可证明绘制范围或裁剪窗口，才能剔除前层。共享的亚像素边缘、依赖主题的画笔、未知绘制范围，以及会采样后景的中间效果均保留。动画、数据绑定及挂载导入文档跳过静态遮挡优化。比较 `--html-no-cull` 与默认输出可单独检查遮挡剔除。
+
+### 叠加区域中的局部 Flex（#4910）
+
+显式容器使用原有 Flex，普通绝对坐标容器先尝试按完整行列恢复布局。整体推断失败时，可在同一来源父层、同一合成实例内寻找含文本的连续兄弟。候选必须按原始绘制顺序沿主轴前进，有共同的交叉轴区间，并完整落在容器内。与外部元素部分相交、带变换或绘制越出布局框的候选保留原定位。通过这些条件的行列在原位置组成局部 Flex，背景、蒙版和浮层继续按原顺序绘制。合成的容器允许指针穿透空隙，文本保留编辑后撑开后续项目的能力。
+
+设计宽度下，10 张实稿的默认配置有 2,204 对可比 DOM 元素，SVG 配置有 1,803 对。按文本、占位或组件对齐并对同一元素对去重，二者的 absolute / 文档流分类均与 MJS 一致。设计宽度及 375 px 共 40 组对照，编辑文本和资源引用全部通过。实稿仍有几何差异。「行业-零售」的原生 Flex 为七个透明项留位，三个可见行相对父容器的起点实测为 208、344、448 px，与 `pagx layout --id 301:4600` 一致。「Group 2147239001」的负原点裁剪产生已有的 4 px 差异。部分简单半透明图形改为 CSS 绘制，保守遮挡判定也会改变占位集合。逐项验收可用上文的浏览器脚本复现。

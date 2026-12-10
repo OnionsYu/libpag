@@ -110,16 +110,30 @@ Converter::Converter(const PAGXDocument& document, const HTMLD2COptions& config)
     design = design || !Metadata(l, "node-type").empty() || LayoutWrapper(l);
     pending.insert(pending.end(), l->children.begin(), l->children.end());
   }
+  staticLayout = doc.animations.empty() && doc.dataBinds.empty() && !doc.viewModel;
+  auto recordParents = [&](const Node* parent, const std::vector<Layer*>& children) {
+    for (auto* child : children) {
+      auto [it, inserted] = sourceParents.emplace(child, parent);
+      // A shared layer without an unambiguous parent cannot join a reconstructed sibling run.
+      if (!inserted && it->second != parent) it->second = child;
+    }
+  };
   for (auto& n : doc.nodes) {
-    if (n->nodeType() != NodeType::Layer) continue;
+    auto type = n->nodeType();
+    if (type == NodeType::Composition) {
+      recordParents(n.get(), static_cast<const Composition*>(n.get())->layers);
+      if (doc.isMountedComposition(n.get())) staticLayout = false;
+    }
+    if (type == NodeType::ViewModel || type == NodeType::Animation || type == NodeType::DataBind ||
+        type == NodeType::StateMachine)
+      staticLayout = false;
+    if (type != NodeType::Layer) continue;
     auto* l = static_cast<const Layer*>(n.get());
+    recordParents(l, l->children);
+    if (!l->timelines.empty() || l->externalDoc || !l->vmContext.empty()) staticLayout = false;
     if (!l->includeInLayout && Metadata(l, "stack-positioning") == "auto") ++conflicts;
   }
-  if (options.cullOccluded && doc.animations.empty() && doc.dataBinds.empty() &&
-      std::none_of(doc.nodes.begin(), doc.nodes.end(), [&](const auto& n) {
-        return n->nodeType() == NodeType::Composition && doc.isMountedComposition(n.get());
-      }))
-    cull();
+  if (options.cullOccluded && staticLayout) cull();
 }
 
 bool Converter::visible(const Layer* layer) const {

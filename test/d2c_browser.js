@@ -221,12 +221,44 @@ async function visibilityLayout(browser, cli, out) {
   }
 }
 
+async function localFlow(browser, cli, out) {
+  const src = path.join(out, 'local-flow.pagx'), dst = path.join(out, 'local-flow.html');
+  const rect = (id, x, y, w, h) => `<Layer id="${id}" x="${x}" y="${y}" width="${w}" height="${h}"><Rectangle position="${w/2},${h/2}" size="${w},${h}"/><Fill color="#334455"/></Layer>`;
+  fs.writeFileSync(src, `<pagx width="140" height="120"><Layer id="panel" width="120" height="100" scrollRect="0,0,120,100">
+    ${rect('under', 8, 60, 20, 16)}${rect('back', -10, 0, 160, 40)}
+    <Layer id="time" x="6" y="4" width="22" height="12"><Text text="9:41" fontSize="9"/></Layer>
+    ${rect('icon', 88, 7, 8, 6)}${rect('end', 102, 6, 12, 8)}${rect('front', 16, 70, 80, 28)}
+    </Layer></pagx>`);
+  execFileSync(cli, ['export', '--html-profile', 'd2c', '--html-fit', 'none', '--input', src, '--output', dst]);
+  for (const width of [140, 375]) {
+    const page = await openPage(browser, dst, width);
+    try {
+      const result = await page.evaluate(() => {
+        const get = id => document.querySelector('.page [data-node-id="' + id + '"]');
+        const panel = get('panel').getBoundingClientRect();
+        const box = id => { const r = get(id).getBoundingClientRect(); return [r.x-panel.x, r.y-panel.y, r.width, r.height]; };
+        const hit = (x, y) => document.elementFromPoint(panel.x+x, panel.y+y)?.dataset.nodeId;
+        const before = box('icon'), gap = hit(60, 10), overlap = hit(20, 74);
+        const text = get('time'), edit = 'office e\u0301 👩‍💻 '.repeat(20);
+        text.textContent = edit;
+        return { before, after: box('icon'), gap, overlap, edited: text.textContent === edit,
+          flex: [text, get('icon'), get('end')].every(n => getComputedStyle(n.parentElement).display === 'flex' && getComputedStyle(n).position !== 'absolute') };
+      });
+      assert.deepEqual(result.before, [88, 7, 8, 6]);
+      assert.equal(result.gap, 'back');
+      assert.equal(result.overlap, 'front');
+      assert(result.flex && result.edited && result.after[0] > result.before[0] + 100);
+    } finally { await page.close(); }
+  }
+}
+
 async function responsive(browser, args) {
   const [cli, fragmentPair, out] = args;
   assert(out, 'responsive PAGX_CLI FRAGMENT_PAIR OUTPUT_DIR');
   fs.mkdirSync(out, { recursive: true });
   await themedPaint(browser, cli, out);
   await visibilityLayout(browser, cli, out);
+  await localFlow(browser, cli, out);
   const near = (v, expected) => assert(Math.abs(v - expected) <= 0.5, v + ' differs from ' + expected);
   const page = await openPage(browser, fragmentPair, 900);
   try {
@@ -306,7 +338,7 @@ async function responsive(browser, args) {
       }
     }
   }
-  console.log('Passed fragment isolation, text reflow, ellipsis, clipping, negative gap and 24 viewport/fit checks.');
+  console.log('Passed themed paints, invisible flex items, local flow hit testing, fragment isolation, text reflow and 24 viewport/fit checks.');
 }
 
 async function main() {

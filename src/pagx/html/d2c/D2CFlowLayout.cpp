@@ -326,6 +326,115 @@ std::string Infer(D2CNode& n, bool root) {
   n.inferred = n.flowText = true;
   return {};
 }
+struct Run {
+  size_t first = 0;
+  size_t count = 0;
+  bool row = false;
+  Rect box = {};
+};
+
+bool LocalItem(const D2CNode& n, const Rect& viewport) {
+  if (n.flow || !n.children.empty() || !n.transform.empty() || n.inkBounds || n.box.isEmpty() ||
+      !Contains(viewport, n.box) || n.paint.count("filter") || n.paint.count("box-shadow") ||
+      n.paint.count("outline") ||
+      (n.source && Metadata(n.source, "stack-positioning") == "absolute"))
+    return false;
+  return n.kind == Kind::Placeholder || n.kind == Kind::Shape ||
+         (n.kind == Kind::Text && !n.centeredText && !n.multiline && !n.wrap && !n.truncate);
+}
+
+// An independently positioned strip may overlap a backdrop. It must keep the original contiguous
+// paint order and may not draw other siblings into a partially intersecting hit rectangle.
+Run FindRun(const Nodes& nodes, const Rect& viewport, bool row) {
+  Run best;
+  for (size_t i = 0; i < nodes.size();) {
+    if (!LocalItem(nodes[i], viewport)) {
+      ++i;
+      continue;
+    }
+    auto box = nodes[i].box;
+    auto mainStart = [row](const Rect& r) { return row ? r.x : r.y; };
+    auto mainEnd = [row](const Rect& r) { return row ? Right(r) : Bottom(r); };
+    auto crossStart = [row](const Rect& r) { return row ? r.y : r.x; };
+    auto crossEnd = [row](const Rect& r) { return row ? Bottom(r) : Right(r); };
+    float low = crossStart(box), high = crossEnd(box);
+    bool text = nodes[i].kind == Kind::Text;
+    size_t end = i + 1;
+    for (; end < nodes.size() && LocalItem(nodes[end], viewport) &&
+           nodes[end].sourceParent == nodes[i].sourceParent &&
+           nodes[end].instances == nodes[i].instances;
+         ++end) {
+      const auto& next = nodes[end].box;
+      if (mainStart(next) < mainEnd(box) ||
+          std::max(low, crossStart(next)) >= std::min(high, crossEnd(next)))
+        break;
+      low = std::max(low, crossStart(next));
+      high = std::min(high, crossEnd(next));
+      box = Rect::MakeLTRB(std::min(box.x, next.x), std::min(box.y, next.y),
+                           std::max(Right(box), Right(next)), std::max(Bottom(box), Bottom(next)));
+      text |= nodes[end].kind == Kind::Text;
+    }
+    if (text && end - i >= 2 && end - i > best.count) {
+      bool isolated = true;
+      for (size_t j = 0; j < nodes.size() && isolated; ++j) {
+        if (j >= i && j < end) continue;
+        auto& other = nodes[j];
+        const auto& r = other.box;
+        isolated = other.transform.empty() && !other.inkBounds &&
+                   (Contains(r, box) || Right(r) <= box.x || Right(box) <= r.x ||
+                    Bottom(r) <= box.y || Bottom(box) <= r.y);
+      }
+      if (isolated) best = {i, end - i, row, box};
+    }
+    i = end;
+  }
+  return best;
+}
+
+void GroupLocalRun(D2CNode& n) {
+  Rect viewport = {0, 0, n.box.width, n.box.height};
+  auto run = FindRun(n.children, viewport, true);
+  auto column = FindRun(n.children, viewport, false);
+  if (column.count > run.count) run = column;
+  if (!run.count) return;
+  D2CNode group;
+  group.tag = "div";
+  group.passThrough = group.inferred = group.flowText = true;
+  group.box = run.box;
+  group.widthType = group.heightType = Sizing::Hug;
+  group.layout.emplace().row = run.row;
+  float cursor = 0;
+  // Use the same serialized design coordinates as position:absolute. Reserve a text run's
+  // measured advance separately from its editable ink so a shorter fallback font moves no peers.
+  auto css = [](float v) { return static_cast<float>(std::round(100.0 * v) / 100.0); };
+  for (size_t j = run.first; j < run.first + run.count; ++j) {
+    auto item = std::move(n.children[j]);
+    ToFlow(item);
+    item.box.x = css(item.box.x) - css(group.box.x);
+    item.box.y = css(item.box.y) - css(group.box.y);
+    auto pos = run.row ? item.box.x : item.box.y;
+    auto extent = run.row ? item.box.width : item.box.height;
+    if (item.kind == Kind::Text && j + 1 < run.first + run.count) {
+      D2CNode cell;
+      cell.tag = "div";
+      cell.passThrough = cell.inferred = cell.flow = cell.flowText = true;
+      cell.box = item.box;
+      cell.widthType = cell.heightType = Sizing::Hug;
+      cell.layout.emplace().row = run.row;
+      cell.paint[run.row ? "min-width" : "min-height"] = Pixels(extent);
+      item.box.x = item.box.y = 0;
+      cell.children.push_back(std::move(item));
+      item = std::move(cell);
+    }
+    item.marginLeft = item.box.x - (run.row ? cursor : 0);
+    item.marginTop = item.box.y - (run.row ? 0 : cursor);
+    cursor = pos + css(extent);
+    group.children.push_back(std::move(item));
+  }
+  auto at = n.children.begin() + static_cast<ptrdiff_t>(run.first);
+  *at = std::move(group);
+  n.children.erase(at + 1, at + static_cast<ptrdiff_t>(run.count));
+}
 }  // namespace
 void Flowify(D2CNode& n, bool root, HTMLD2CFrameReport& report) {
   if (n.children.empty()) return;
@@ -340,6 +449,7 @@ void Flowify(D2CNode& n, bool root, HTMLD2CFrameReport& report) {
   auto reason = Infer(n, root);
   if (reason.empty()) return;
   report.diagnostics.push_back(n.name + ": " + reason);
+  GroupLocalRun(n);
   D2CNode* anchor = nullptr;
   for (auto& k : n.children)
     if (!k.flow && (!anchor || Bottom(k.box) > Bottom(anchor->box))) anchor = &k;

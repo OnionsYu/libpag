@@ -25,6 +25,7 @@
 #include "pagx/PAGXImporter.h"
 #include "pagx/html/d2c/D2CConverter.h"
 #include "pagx/nodes/Composition.h"
+#include "pagx/nodes/ViewModel.h"
 #include "utils/CliTestUtils.h"
 #include "utils/PAGXImageTestUtils.h"
 #include "utils/PAGXTestUtils.h"
@@ -78,6 +79,9 @@ CLI_TEST(PAGXHTMLD2CTest, OcclusionRequiresActualOpaqueGeometry) {
   Converter converter(*doc, options);
   EXPECT_FALSE(converter.visible(doc->findNode<pagx::Layer>("covered")));
   EXPECT_TRUE(converter.visible(doc->findNode<pagx::Layer>("outside")));
+  doc->viewModel = doc->makeNode<pagx::ViewModel>();
+  Converter bound(*doc, options);
+  EXPECT_TRUE(bound.visible(doc->findNode<pagx::Layer>("covered")));
 }
 
 CLI_TEST(PAGXHTMLD2CTest, InferredRowsAndSemanticHeading) {
@@ -108,6 +112,33 @@ CLI_TEST(PAGXHTMLD2CTest, InferredRowsAndSemanticHeading) {
   EXPECT_EQ(row.children[1].tag, "h2");
   EXPECT_EQ(row.children[1].marginLeft, 10);
   EXPECT_EQ(inset.children[1].marginTop, 20);
+}
+
+CLI_TEST(PAGXHTMLD2CTest, LocalFlowRetainsInterleavedPaintOrder) {
+  D2CNode panel;
+  panel.box = {0, 0, 120, 100};
+  for (auto box :
+       {pagx::Rect{8, 60, 20, 16}, pagx::Rect{-10, 0, 160, 40}, pagx::Rect{6, 4, 22, 12},
+        pagx::Rect{88, 7, 8, 6}, pagx::Rect{102, 6, 12, 8}, pagx::Rect{16, 70, 80, 28}}) {
+    D2CNode item;
+    item.kind = Kind::Placeholder;
+    item.box = box;
+    panel.children.push_back(std::move(item));
+  }
+  auto& label = panel.children[2];
+  label.kind = Kind::Text;
+  label.runs.emplace_back();
+  label.runs.front().text = "Time";
+  pagx::HTMLD2CFrameReport report;
+  Flowify(panel, false, report);
+  ASSERT_EQ(panel.children.size(), 4u);
+  EXPECT_EQ(panel.children[1].box.x, -10);
+  auto& row = panel.children[2];
+  ASSERT_TRUE(row.layout && row.layout->row);
+  EXPECT_EQ(row.box.x, 6);
+  EXPECT_EQ(row.box.y, 4);
+  EXPECT_EQ(row.children.size(), 3u);
+  EXPECT_EQ(panel.children.back().box.y, 70);
 }
 
 CLI_TEST(PAGXHTMLD2CTest, ClippedOverlapPreservesSourceOrderAndHeight) {

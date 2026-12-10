@@ -63,6 +63,7 @@ struct D2CNode {
   Kind kind = Kind::Box;
   std::string name = {};
   const Layer* source = nullptr;
+  const Node* sourceParent = nullptr;
   const Layer* componentSource = nullptr;
   std::vector<const Layer*> instances = {};
   std::string sourceId = {};
@@ -84,6 +85,7 @@ struct D2CNode {
   bool stacked = false;
   bool backgroundLayer = false;
   bool staticAnchor = false;
+  bool passThrough = false;
   std::optional<float> paddingTop = {};
   float paddingBottom = 0;
   float marginLeft = 0;

@@ -176,6 +176,8 @@ D2CNode Converter::base(const Layer* l, Kind kind, bool flow, Point offset) {
   D2CNode n;
   n.name = l->name;
   n.source = l;
+  if (auto parent = sourceParents.find(l); parent != sourceParents.end())
+    n.sourceParent = parent->second;
   n.instances = instances;
   auto id = l->customData.find("node-id");
   n.sourceId = id == l->customData.end() ? l->id : id->second;
@@ -597,7 +599,8 @@ void Converter::build(std::vector<D2CNode>& out, const Layer* l, bool flow, Poin
     buildPaintPhase(n.children, l, LayerPlacement::Foreground, childOffset, n.box.width);
   if (n.children.empty() && n.paint.empty()) return;
   n.flowText = HasFlowText(n);
-  if (!n.layout && beforeForeground == n.children.size()) Flowify(n, false, *diagnostics);
+  if (staticLayout && !n.layout && beforeForeground == n.children.size())
+    Flowify(n, false, *diagnostics);
   n.fits = Fits(n);
   out.push_back(Collapse(std::move(n)));
 }
@@ -635,7 +638,7 @@ D2CNode Converter::buildPage(const Frame& frame, HTMLD2CFrameReport& report) {
   } else
     for (auto* l : doc.layers) build(page.children, l, false, offset, page.box.width);
   page.flowText = HasFlowText(page);
-  if (!page.layout) Flowify(page, true, report);
+  if (staticLayout && !page.layout) Flowify(page, true, report);
   Annotate(page);
   diagnostics = nullptr;
   return page;

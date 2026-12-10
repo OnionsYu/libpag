@@ -95,12 +95,14 @@ class Converter {
   const PAGXDocument& doc;
   const HTMLD2COptions& options;
   bool design = false;
+  bool staticLayout = true;
   std::unordered_set<const Layer*> masks = {};
   std::unordered_set<const Layer*> occluded = {};
   std::unordered_map<const Layer*, Expanded> expanded = {};
   std::unordered_map<const Layer*, Rect> bounds = {};
   std::unordered_map<const Layer*, Rect> extents = {};
   std::unordered_map<const Layer*, Stats> statistics = {};
+  std::unordered_map<const Layer*, const Node*> sourceParents = {};
   std::unordered_set<const Layer*> building = {};
   std::vector<const Layer*> instances = {};
   std::shared_ptr<PAGXDocument> paintScopes = {};

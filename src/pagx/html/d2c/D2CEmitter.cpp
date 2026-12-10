@@ -194,6 +194,9 @@ void Emitter::emit(const D2CNode& n, const D2CNode& parent, bool relative, bool 
   bool row = parent.layout && parent.layout->row;
   auto css =
       nodeStyle(n, row, !url.empty(), parent.layout && parent.layout->align == Alignment::Stretch);
+  if (n.passThrough) css["pointer-events"] = "none";
+  else if (parent.passThrough)
+    css["pointer-events"] = "auto";
   if (negativeGap) css[row ? "margin-left" : "margin-top"] = Pixels(parent.layout->gap);
   if (relative) css.try_emplace("position", "relative");
   if (n.inkBounds) css.try_emplace("position", "relative");
@@ -219,7 +222,7 @@ void Emitter::emit(const D2CNode& n, const D2CNode& parent, bool relative, bool 
       if (tag.empty()) tag = "div";
       if (tag == "button") attrs += Attr("type", "button");
       if (options.names) {
-        if (!n.source) attrs += Attr("data-name", n.name);
+        if (!n.source && !n.passThrough) attrs += Attr("data-name", n.name);
         if (origin && n.pageOffset)
           attrs += Attr("data-po", Number(n.pageOffset->x - origin->x) + "," +
                                        Number(n.pageOffset->y - origin->y));
