@@ -84,9 +84,6 @@ class Converter {
   const Expanded& expand(const Layer* layer);
   Matrix placement(const Layer* layer) const;
   bool visible(const Layer* layer) const;
-  bool designSource() const {
-    return design;
-  }
   size_t conflicts = 0;
   size_t occludedCount() const {
     return occluded.size();

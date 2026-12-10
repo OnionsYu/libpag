@@ -153,15 +153,19 @@ class SvgWriter {
   // Unpainted groups contribute paths to the following parent painter or boolean operation.
   // Resolve modifiers in a scratch document so separate instances retain their original geometry.
   bool collectGeometry(const Group* group, const Matrix& parent, ModifierResolver& resolver,
-                       std::vector<Element*>& out) {
-    if (!tick() || group->alpha != 1) return false;
+                       std::vector<Element*>& out, bool geometryOnly) {
+    if (!tick()) return false;
     auto matrix = parent * BuildGroupMatrix(group);
     std::vector<Element*> contents;
     for (auto* e : group->elements) {
       if (!tick()) return false;
       if (e->nodeType() == NodeType::Group) {
-        if (!collectGeometry(static_cast<const Group*>(e), Matrix{}, resolver, contents))
+        if (!collectGeometry(static_cast<const Group*>(e), Matrix{}, resolver, contents,
+                             geometryOnly))
           return false;
+      } else if (geometryOnly &&
+                 (e->nodeType() == NodeType::Fill || e->nodeType() == NodeType::Stroke)) {
+        continue;
       } else if (IsGeometry(e->nodeType()) || e->nodeType() == NodeType::Polystar ||
                  e->nodeType() == NodeType::MergePath || e->nodeType() == NodeType::RoundCorner ||
                  e->nodeType() == NodeType::TrimPath)
@@ -189,7 +193,7 @@ class SvgWriter {
         return {};
       }
       if (e->nodeType() != NodeType::Group) flat.push_back(e);
-      else if (!collectGeometry(static_cast<const Group*>(e), Matrix{}, resolver, flat)) {
+      else if (!collectGeometry(static_cast<const Group*>(e), Matrix{}, resolver, flat, false)) {
         failed = true;
         return {};
       }
@@ -197,6 +201,9 @@ class SvgWriter {
     return paintScope(resolver.resolve(flat), contour);
   }
   std::string paintScope(const std::vector<Element*>& elements, bool contour) {
+    auto paintersLeft = std::count_if(elements.begin(), elements.end(), [](auto* e) {
+      return e->nodeType() == NodeType::Fill || e->nodeType() == NodeType::Stroke;
+    });
     std::vector<std::string> paths;
     std::string body;
     for (auto* e : elements) {
@@ -214,7 +221,23 @@ class SvgWriter {
         if (!m.isIdentity()) attrs += Attr("transform", MatrixCSS(m));
         if (g->alpha < 0.999f) attrs += Attr("opacity", g->alpha);
         if (!inner.empty()) body += attrs.empty() ? inner : "<g" + attrs + ">" + inner + "</g>";
+        // VectorGroup passes transformed geometry to following parent painters. Group opacity
+        // affects the group's own painters, while its geometry remains available to the parent.
+        if (paintersLeft > 0) {
+          if (!scratch) scratch = PAGXDocument::Make(1, 1);
+          ModifierResolver resolver(scratch.get());
+          std::vector<Element*> inherited;
+          if (!collectGeometry(g, Matrix{}, resolver, inherited, true)) {
+            failed = true;
+            return {};
+          }
+          for (auto* element : inherited) {
+            auto path = geometry(element);
+            if (!path.empty()) paths.push_back(std::move(path));
+          }
+        }
       } else if (e->nodeType() == NodeType::Fill || e->nodeType() == NodeType::Stroke) {
+        --paintersLeft;
         if (paths.empty()) continue;
         auto p = painter(e, contour);
         if (!p.empty())

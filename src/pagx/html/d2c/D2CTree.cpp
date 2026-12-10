@@ -83,6 +83,22 @@ bool HasPaint(const std::vector<Element*>& elements) {
   return false;
 }
 
+bool SimpleShape(const Layer* l) {
+  if (!l->composition && !FirstGeometry(l)) return false;
+  if (l->composition && l->composition->layers.size() != 1) return false;
+  auto* source = PaintSource(l);
+  bool hasGeometry = false;
+  for (auto* e : source->contents) {
+    auto t = e->nodeType();
+    if (IsGeometry(t)) {
+      if (hasGeometry) return false;
+      hasGeometry = true;
+    } else if (t != NodeType::Fill && t != NodeType::Stroke)
+      return false;
+  }
+  return hasGeometry;
+}
+
 bool HasFlowText(const D2CNode& n) {
   return std::any_of(n.children.begin(), n.children.end(),
                      [](const auto& k) { return k.flow && (k.kind == Kind::Text || k.flowText); });
@@ -287,8 +303,7 @@ bool Converter::graphic(D2CNode& n, const Layer* l, const Stats& counts, Point o
           std::none_of(pattern->customData.begin(), pattern->customData.end(),
                        [](const auto& kv) { return kv.first.rfind("paint-filter", 0) == 0; });
     }
-  } else if (kids.empty() && !First<Element>(l->contents, NodeType::Repeater) &&
-             (l->composition || FirstGeometry(l))) {
+  } else if (kids.empty() && SimpleShape(l)) {
     n.kind = Kind::Shape;
     auto r = localBounds(l);
     if (design && r.width < 1 && r.height < 1 && !std::isfinite(l->width) &&

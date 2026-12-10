@@ -357,6 +357,37 @@ CLI_TEST(PAGXHTMLD2CTest, NativePainterOrder) {
   EXPECT_FALSE(host.paint.count("box-shadow"));
 }
 
+CLI_TEST(PAGXHTMLD2CTest, CompoundGeometryAndParentPainters) {
+  auto doc = pagx::PAGXImporter::FromXML(
+      R"(<pagx width="120" height="40">
+    <Layer width="20" height="20" data-component-id="ring"><Rectangle size="20,20" position="10,10"/>
+      <Ellipse size="10,10" position="10,10"/><MergePath mode="difference"/><Fill color="#112233"/></Layer>
+    <Layer x="40" width="25" height="20" data-component-id="group"><Group position="10,0" alpha="0.5">
+      <Rectangle size="8,8" position="4,4"/><Fill color="#FF0000"/></Group><Fill color="#00FF00"/></Layer>
+    </pagx>)");
+  ASSERT_TRUE(doc);
+  doc->applyLayout();
+  pagx::HTMLD2COptions opts;
+  opts.svgIcons = true;
+  Converter cv(*doc, opts);
+  pagx::HTMLD2CFrameReport report;
+  auto page = cv.buildPage(cv.frames(nullptr).front(), report);
+  std::map<std::string, std::string> vectors;
+  std::function<void(const D2CNode&)> visit = [&](const D2CNode& n) {
+    if (n.svg) vectors[n.component] = n.svg->body;
+    for (auto& c : n.children) visit(c);
+  };
+  visit(page);
+  ASSERT_EQ(vectors.size(), 2u);
+  const auto& ring = vectors.at("ring");
+  EXPECT_NE(ring.find("<path "), std::string::npos);
+  EXPECT_EQ(std::count(ring.begin(), ring.end(), 'M'), 2);
+  const auto& group = vectors.at("group");
+  EXPECT_NE(group.find("fill=\"#FF0000\""), std::string::npos);
+  EXPECT_NE(group.find("fill=\"#00FF00\""), std::string::npos);
+  EXPECT_NE(group.find("opacity=\"0.5\""), std::string::npos);
+}
+
 CLI_TEST(PAGXHTMLD2CTest, IsolatedResponsiveFragments) {
   namespace fs = std::filesystem;
   auto doc = pagx::PAGXImporter::FromXML(
