@@ -140,13 +140,13 @@ const Expanded& Converter::expand(const Layer* l) {
   result.clip = l->hasScrollRect || l->clipToBounds;
   for (auto* c : l->children) {
     if (!visible(c)) {
-      if (c && result.layout == l && FlowItem(c)) result.children.push_back({c, true});
+      if (c && result.layout == l && c->includeInLayout && FlowItem(c)) result.children.push_back({c, true});
       continue;
     }
     if (design && LayoutWrapper(c)) {
       result.layout = c;
       for (auto* g : c->children)
-        if (g && (visible(g) || FlowItem(g))) result.children.push_back({g, true});
+        if (g && (visible(g) || (g->includeInLayout && FlowItem(g)))) result.children.push_back({g, true});
     } else if (design && c->name == "__clip" && TransparentWrapper(c) &&
                (!c->hasScrollRect || (c->scrollRect.x == 0 && c->scrollRect.y == 0)) &&
                (c->hasScrollRect || c->clipToBounds || c->mask ||

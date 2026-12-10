@@ -189,7 +189,7 @@ async function visibilityLayout(browser, cli, out) {
     layout="horizontal" padding="8" gap="-4" alignment="start">
     <Layer id="fixed" width="32" height="16" alpha="0" flex="9"/>
     <Layer id="weighted" flex="3" visible="false" height="20"/>
-    <Layer id="excluded" includeInLayout="false" visible="false" width="40" height="12"/>
+    <Layer id="excluded" includeInLayout="false" data-stack-positioning="auto" visible="false" width="40" height="12"/>
     <Layer id="visible" flex="1" height="20"><Rectangle position="5,5" size="10,10"/><Fill color="#445566"/></Layer>
     <Layer id="faint" width="20" height="16" alpha="0.00001"><Text text="Faint"/></Layer>
     </Layer></pagx>`);

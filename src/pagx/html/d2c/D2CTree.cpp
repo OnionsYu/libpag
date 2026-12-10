@@ -426,7 +426,7 @@ void Converter::buildPaintPhase(std::vector<D2CNode>& out, const Layer* l, Layer
 void Converter::build(std::vector<D2CNode>& out, const Layer* l, bool flow, Point offset,
                       float pw) {
   if (!visible(l)) {
-    if (l && flow) {
+    if (l && flow && l->includeInLayout) {
       D2CNode slot;
       slot.kind = Kind::Slot;
       slot.source = l;
