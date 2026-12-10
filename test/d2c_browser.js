@@ -221,6 +221,78 @@ async function visibilityLayout(browser, cli, out) {
   }
 }
 
+async function textBoxLayout(browser, cli, out) {
+  const src = path.join(out, 'text-boxes.pagx'), dst = path.join(out, 'text-boxes.html');
+  const run = (value, size = 14) => `<Text text="${value}" fontSize="${size}"/>`;
+  const paragraph = (id, runs, box = '', resize = 'height') => `<Layer id="${id}" data-text-auto-resize="${resize}">
+    <TextBox width="120" lineHeight="20" ${box}>${runs}</TextBox></Layer>`;
+  const clip = 'height="44" overflow="hidden" data-max-lines="1" data-text-truncation="1"';
+  const fixedText = `<TextBox width="40" height="30" lineHeight="20">${run('Label')}</TextBox>`;
+  fs.writeFileSync(src, `<pagx width="320" height="600"><Layer width="240" layout="vertical" alignment="start">
+    ${paragraph('plain', run('Label'))}
+    ${paragraph('leading', run('&#10;One'))}
+    ${paragraph('trailing', run('One&#10;'))}
+    ${paragraph('blank', run('&#10;&#10;'))}
+    ${paragraph('multi', run('One&#10;') + run('Two&#10;&#10;', 16) + run(''))}
+    <Layer id="card" layout="horizontal" padding="6,4" data-cocraft-height-size-type="hug">
+      ${paragraph('label', run('Label&#10;'), clip + ' paragraphAlign="middle"', 'none')}
+    </Layer>
+    ${paragraph('bottom', run('Label'), 'height="44" paragraphAlign="far"', 'none')}
+    <Layer id="auto-card" layout="vertical" padding="6" data-cocraft-height-size-type="hug">
+      ${paragraph('editable', run('Short'), 'height="44"')}
+    </Layer>
+    <Layer id="rich"><TextBox width="200">${run('Long first run&#10;')}${run('B&#10;', 28)}</TextBox></Layer>
+    <Layer id="allocation" layout="horizontal" width="240" height="84" padding="2">
+      <Layer id="ratio" width="40" height="50%">${fixedText}</Layer>
+      <Layer id="stretch" width="40" data-stack-child-align-self="stretch">${fixedText}</Layer>
+    </Layer>
+    </Layer></pagx>`);
+  execFileSync(cli, ['export', '--html-profile', 'd2c', '--html-fit', 'none', '--input', src, '--output', dst]);
+  const page = await openPage(browser, dst, 320);
+  try {
+    const values = await page.evaluate(() => {
+      const get = id => document.querySelector(`.page [data-node-id="${id}"]`);
+      const heights = ids => ids.map(id => get(id).offsetHeight);
+      const glyphTop = id => {
+        const el = get(id), range = document.createRange();
+        range.setStart(el.firstChild, 0);
+        range.setEnd(el.firstChild, 1);
+        return range.getBoundingClientRect().top - el.getBoundingClientRect().top;
+      };
+      const lines = heights(['plain', 'leading', 'trailing', 'blank', 'multi']);
+      const boxes = heights(['label', 'card', 'bottom', 'editable', 'auto-card']);
+      const text = get('multi').textContent;
+      const middle = glyphTop('label') - glyphTop('plain'), far = glyphTop('bottom') - glyphTop('plain');
+      const edited = ['New\n', 'New', ''].map(value => {
+        get('multi').textContent = value;
+        return get('multi').offsetHeight;
+      });
+      const rich = get('rich'), richHeight = rich.offsetHeight;
+      rich.querySelector('span').textContent += 'X';
+      const allocation = [84, 124].map(h => {
+        get('allocation').style.height = h + 'px';
+        return heights(['ratio', 'stretch']);
+      });
+      get('label').textContent = 'Long label '.repeat(20);
+      get('editable').textContent = 'Long paragraph '.repeat(20);
+      const label = get('label');
+      return { lines, boxes, text, middle, far, edited, richHeights: [richHeight, rich.offsetHeight], allocation,
+        after: heights(['label', 'card', 'editable', 'auto-card']),
+        truncated: label.scrollWidth > label.clientWidth && getComputedStyle(label).textOverflow === 'ellipsis' };
+    });
+    assert.deepEqual(values.lines, [20, 40, 40, 60, 80]);
+    assert.deepEqual(values.boxes, [44, 56, 44, 20, 32]);
+    assert.equal(values.text, 'One\nTwo\n\n');
+    assert.equal(values.middle, 12);
+    assert.equal(values.far, 24);
+    assert.deepEqual(values.edited, [40, 20, 0]);
+    assert.equal(values.richHeights[0], values.richHeights[1]);
+    assert.deepEqual(values.allocation, [[40, 80], [60, 120]]);
+    assert.deepEqual(values.after.slice(0, 2), [44, 56]);
+    assert(values.truncated && values.after[2] > 44 && values.after[3] === values.after[2] + 12);
+  } finally { await page.close(); }
+}
+
 async function localFlow(browser, cli, out) {
   const src = path.join(out, 'local-flow.pagx'), dst = path.join(out, 'local-flow.html');
   const rect = (id, x, y, w, h) => `<Layer id="${id}" x="${x}" y="${y}" width="${w}" height="${h}"><Rectangle position="${w/2},${h/2}" size="${w},${h}"/><Fill color="#334455"/></Layer>`;
@@ -258,6 +330,7 @@ async function responsive(browser, args) {
   fs.mkdirSync(out, { recursive: true });
   await themedPaint(browser, cli, out);
   await visibilityLayout(browser, cli, out);
+  await textBoxLayout(browser, cli, out);
   await localFlow(browser, cli, out);
   const near = (v, expected) => assert(Math.abs(v - expected) <= 0.5, v + ' differs from ' + expected);
   const page = await openPage(browser, fragmentPair, 900);
@@ -338,7 +411,7 @@ async function responsive(browser, args) {
       }
     }
   }
-  console.log('Passed themed paints, invisible flex items, local flow hit testing, fragment isolation, text reflow and 24 viewport/fit checks.');
+  console.log('Passed themed paints, invisible flex items, local flow hit testing, fragment isolation, text box sizing, editable line breaks and 24 viewport/fit checks.');
 }
 
 async function main() {

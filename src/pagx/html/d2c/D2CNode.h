@@ -103,6 +103,7 @@ struct D2CNode {
   size_t baseRun = 0;
   Style textStyle = {};
   std::optional<float> fixedWidth = {};
+  std::optional<float> fixedHeight = {};
   bool wrap = false;
   bool multiline = false;
   bool newline = false;

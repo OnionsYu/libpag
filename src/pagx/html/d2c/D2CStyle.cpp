@@ -204,6 +204,7 @@ Style Emitter::nodeStyle(const D2CNode& n, bool parentRow, bool image, bool pare
   }
   if (!n.blend.empty()) css["mix-blend-mode"] = n.blend;
   const bool stretch = css.count("align-self") && css.at("align-self") == "stretch";
+  const bool flexHeight = n.flow && (parentRow ? stretch : css.count("flex") != 0);
   bool leaf = n.kind == Kind::Shape || n.kind == Kind::Placeholder;
   if (n.backgroundLayer)
     css = {{"position", "absolute"},
@@ -214,13 +215,15 @@ Style Emitter::nodeStyle(const D2CNode& n, bool parentRow, bool image, bool pare
   else if (leaf || (n.kind == Kind::Box && !n.layout)) {
     if (!n.flow || !(parentRow ? css.count("flex") : stretch))
       css.try_emplace("width", Pixels(leaf ? std::max(1.f, n.box.width) : n.box.width));
-    if (!n.flow || !(parentRow ? stretch : css.count("flex")))
+    if (!flexHeight)
       css.try_emplace("height", Pixels(leaf ? std::max(1.f, n.box.height) : n.box.height));
     if (leaf && n.box.width < 1 && css.count("width")) css["width"] = "1px";
     if (leaf && n.box.height < 1 && css.count("height")) css["height"] = "1px";
   }
   if (n.kind == Kind::Text || n.kind == Kind::Input) {
-    css.erase("height");
+    if (n.fixedHeight && !flexHeight) css.try_emplace("height", Pixels(*n.fixedHeight));
+    else
+      css.erase("height");
     bool fixedWidth = n.flow && n.nativeSizing && n.source &&
                       (std::isfinite(n.source->width) || std::isfinite(n.source->percentWidth));
     if (!fixedWidth) css.erase("width");
@@ -318,6 +321,11 @@ std::string Emitter::stylesheet(const Style& root, const std::string& selector, 
       ".ph{display:block;background:rgba(8,168,156,.08);outline:1px dashed "
       "rgba(8,168,156,.5);outline-offset:-1px}\n" +
       prefix + ".ph-icon{border-radius:4px}\n";
+  // CSS drops the last empty line. End the last styled run (or the paragraph itself) with a
+  // generated break so that authored newlines still produce line boxes after textContent edits.
+  css += prefix +
+         ".pagx-lines:not(:empty):not(:has(>.pagx-lines:not(:empty)))::after"
+         "{content:\"\\a\";white-space:pre}\n";
   if (fit == HTMLD2CFit::Scale)
     css += prefix + ".page-wrap{overflow:hidden}\n" + prefix + ".page{transform-origin:0 0}\n";
   Style variables;

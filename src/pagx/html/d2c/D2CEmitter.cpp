@@ -121,7 +121,7 @@ std::string Emitter::classFor(const std::string& hint, const Style& style, bool 
   if (!inserted) return entry->second;
   auto base = SlugClass(hint);
   if (base.empty()) base = "x";
-  static const std::set<std::string> reserved = {"page",   "page-wrap", "ph",
+  static const std::set<std::string> reserved = {"page",   "page-wrap", "pagx-lines", "ph",
                                                  "ph-img", "ph-icon",   "sprite"};
   if (reserved.count(base)) base = "c-" + base;
   auto& count = suffix[base];
@@ -148,7 +148,10 @@ std::string Emitter::symbol(const SvgContent& svg) {
 std::string Emitter::runHTML(const D2CNode& n) {
   std::string out;
   auto& base = n.runs[n.baseRun];
-  for (auto& r : n.runs) {
+  size_t end = n.runs.size();
+  while (end > 0 && n.runs[end - 1].text.empty()) --end;
+  for (size_t i = 0; i < end; ++i) {
+    const auto& r = n.runs[i];
     Style s;
     if (r.size != base.size) s["font-size"] = Pixels(r.size);
     if (r.weight != base.weight) s["font-weight"] = std::to_string(r.weight);
@@ -173,7 +176,16 @@ std::string Emitter::runHTML(const D2CNode& n) {
         s[kv.first] = kv.first == "color" ? r.color : it == resets.end() ? "initial" : it->second;
       }
     auto txt = HTMLBuilder::EscapeHTML(n.wrap ? WrappedText(r.text) : r.text);
-    out += s.empty() ? txt : "<span" + Attr("class", classFor("hl", s)) + ">" + txt + "</span>";
+    if (s.empty()) {
+      out += txt;
+    } else {
+      // With an explicit line height the paragraph's strut owns the line box. A different
+      // inline font can otherwise enlarge it even when both runs inherit the same line height.
+      if (n.textStyle.count("line-height")) s["line-height"] = "0";
+      auto name = classFor("hl", s);
+      if (n.newline && i + 1 == end) name += " pagx-lines";
+      out += "<span" + Attr("class", name) + ">" + txt + "</span>";
+    }
   }
   return out;
 }
@@ -230,6 +242,7 @@ void Emitter::emit(const D2CNode& n, const D2CNode& parent, bool relative, bool 
       break;
     case Kind::Text:
       if (tag.empty()) tag = "p";
+      if (n.newline) name += " pagx-lines";
       content = runHTML(n);
       break;
     case Kind::Input:

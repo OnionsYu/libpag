@@ -142,9 +142,8 @@ bool Converter::textNode(D2CNode& n, const Layer* l, float parentWidth) {
     for (auto* g : t->glyphRuns) baselines.insert(Number(g->y, 1));
     n.runs.push_back(std::move(r));
   }
-  auto full = n.plainText();
-  auto first = full.find_first_not_of('\n');
-  n.newline = first != std::string::npos && full.find('\n', first) < full.find_last_not_of('\n');
+  n.newline = std::any_of(n.runs.begin(), n.runs.end(),
+                          [](const auto& run) { return run.text.find('\n') != std::string::npos; });
   n.multiline = baselines.size() > 1 || n.newline;
   const auto& resize = Metadata(l, "text-auto-resize");
   if (resize == "width-and-height" && n.multiline && !n.newline)
@@ -175,6 +174,8 @@ bool Converter::textNode(D2CNode& n, const Layer* l, float parentWidth) {
                                                                    : "justify";
   }
   if (tb && tb->writingMode == WritingMode::Vertical) n.textStyle["writing-mode"] = "vertical-rl";
+  if (tb && tb->paragraphAlign != ParagraphAlign::Near)
+    n.textStyle["align-content"] = tb->paragraphAlign == ParagraphAlign::Middle ? "center" : "end";
   std::string shadows;
   for (auto* style : l->styles)
     if (style->nodeType() == NodeType::DropShadowStyle) {
@@ -192,11 +193,20 @@ bool Converter::textNode(D2CNode& n, const Layer* l, float parentWidth) {
         parentWidth > 0 && tb->width > parentWidth + 1 ? std::ceil(parentWidth) : tb->width;
   } else if (n.multiline && !n.newline)
     n.fixedWidth = std::ceil(n.box.width) + 1;
-  n.wrap = n.fixedWidth.has_value() && (n.multiline || resize != "none");
+  // A fixed text area contributes its own height to a hugging parent. Auto-resizing text is
+  // measured by its lines, even if an editor also serialized a previously measured box height.
+  if (tb && std::isfinite(tb->height) && tb->height > 0 && resize != "height" &&
+      resize != "width-and-height") {
+    n.fixedHeight = tb->height;
+    if (tb->overflow == Overflow::Hidden) n.textStyle["overflow"] = "hidden";
+  }
+  n.wrap =
+      n.fixedWidth && (!tb || tb->wordWrap) && (n.fixedHeight || n.multiline || resize != "none");
   if (tb && Metadata(tb, "max-lines") == "1" && Metadata(tb, "text-truncation") == "1") {
     n.truncate = true;
     n.wrap = false;
     n.newline = false;
+    n.multiline = false;
   }
   if (!n.flow && !n.fixedWidth)
     n.centeredText =
