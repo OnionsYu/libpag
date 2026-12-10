@@ -1,5 +1,7 @@
 # `HTMLExporter` 执行流程详解与架构图
 
+本文记录现有高保真导出路径。对于需要语义标签、可伸缩文本和资源占位的设计稿，拟在文档布局完成后接入独立的原生 D2C 模块。目录划分、接口和 10 份实稿的参考基线见 [D2C 模块接入方案](src/pagx/html/d2c/README.md)。
+
 ## 1. 模块定位与核心设计目标
 
 `pagx::HTMLExporter`（声明于 `include/pagx/HTMLExporter.h`，核心实现位于 `src/pagx/html/`）是 `libpag` 原生 C++ 的 **PAGX → HTML/CSS/SVG 高保真导出引擎**，负责将内存中已完成或待执行布局计算的 `PAGXDocument` 转换为在现代浏览器中与原生 `tgfx` 渲染器**像素级视觉等价**的独立 HTML 片段、完整 HTML 文档或内存 ZIP 资源包。
