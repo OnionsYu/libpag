@@ -16,6 +16,7 @@
 //
 /////////////////////////////////////////////////////////////////////////////////////////////////
 
+#include "pagx/html/d2c/D2CColorBinding.h"
 #include "pagx/html/d2c/D2CConverter.h"
 #include <algorithm>
 #include <cmath>
@@ -43,14 +44,14 @@ bool Big(const Layer* l) {
 }
 
 bool OpaquePaint(const ColorSource* source) {
-  if (!source) return false;
+  if (!source || ColorBinding::Read(source)) return false;
   if (source->nodeType() == NodeType::SolidColor)
     return static_cast<const SolidColor*>(source)->color.alpha == 1;
   if (source->nodeType() != NodeType::LinearGradient &&
       source->nodeType() != NodeType::RadialGradient)
     return false;
   const auto& stops = static_cast<const Gradient*>(source)->colorStops;
-  return !stops.empty() &&
+  return !ColorBinding::HasBoundStop(static_cast<const Gradient*>(source)) && !stops.empty() &&
          std::all_of(stops.begin(), stops.end(), [](auto* s) { return s && s->color.alpha == 1; });
 }
 
@@ -74,7 +75,7 @@ std::optional<Rect> Cover(const Layer* l) {
   auto* rect = static_cast<const Rectangle*>(source->contents[0]);
   auto* fill = static_cast<const Fill*>(source->contents[1]);
   if (rect->roundness != 0 || fill->alpha != 1 || fill->blendMode != BlendMode::Normal ||
-      !OpaquePaint(fill->color))
+      ColorBinding::Read(fill) || !OpaquePaint(fill->color))
     return {};
   auto area = GeometryBounds(rect);
   if (area && l->hasScrollRect) {

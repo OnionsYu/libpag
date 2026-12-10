@@ -21,6 +21,7 @@
 #include "base/PAGTest.h"
 #include "cli/CommandExport.h"
 #include "pagx/HTMLExporter.h"
+#include "pagx/PAGXExporter.h"
 #include "pagx/PAGXImporter.h"
 #include "pagx/html/d2c/D2CConverter.h"
 #include "pagx/nodes/Composition.h"
@@ -173,6 +174,28 @@ CLI_TEST(PAGXHTMLD2CTest, DesignIdentitySurvivesFoldingAndSharedDefinitions) {
   auto shared = graph.find("data-node-id=\"shared\"");
   ASSERT_NE(shared, std::string::npos);
   EXPECT_EQ(graph.find("data-node-id=\"shared\"", shared + 1), std::string::npos);
+}
+
+CLI_TEST(PAGXHTMLD2CTest, BoundPaintSurvivesRoundTripAndStyleOptimization) {
+  auto doc = pagx::PAGXImporter::FromXML(R"xml(<pagx width="220" height="80">
+    <Layer><Text text="Brand"/><Fill><SolidColor color="#334455" data-css-color="color :  var(--c1, var(--brand-2px, #ABCDEF))"/></Fill></Layer>
+    <Layer x="40"><Text text="Muted"/><Fill alpha="0.5" data-css-color="var(--u, #ABCDEF)"/></Layer>
+    <Layer x="80"><Rectangle size="20,20" position="10,10"/><Fill color="#334455" data-css-color="background-color: var(--bg, #ABCDEF)"/></Layer>
+    <Layer x="120"><Text text="Literal"/><Fill color="#334455" data-css-color="color: var(--bad); display: none"/></Layer>
+    </pagx>)xml");
+  ASSERT_TRUE(doc);
+  doc = pagx::PAGXImporter::FromXML(pagx::PAGXExporter::ToXML(*doc));
+  ASSERT_TRUE(doc);
+  pagx::HTMLD2COptions opts;
+  opts.fit = pagx::HTMLD2CFit::Vw;
+  auto html = pagx::HTMLExporter::ToD2CHTML(*doc, ProjectPath::Absolute("test/out/D2CAssets"),
+                                          pagx::HTMLOutputMode::FullDocument, opts);
+  auto css = html.substr(0, html.find("</style>"));
+  EXPECT_NE(css.find("color :  var(--c1, var(--brand-2px, #ABCDEF))"), std::string::npos);
+  EXPECT_NE(css.find("color-mix(in srgb, var(--u, #ABCDEF) 50%, transparent)"), std::string::npos);
+  EXPECT_NE(css.find("background-color: var(--bg, #ABCDEF)"), std::string::npos);
+  EXPECT_EQ(css.find("--u:"), std::string::npos);
+  EXPECT_EQ(css.find("--bad"), std::string::npos);
 }
 
 CLI_TEST(PAGXHTMLD2CTest, FileNamesAndSingleFrameSelection) {

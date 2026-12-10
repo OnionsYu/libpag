@@ -84,7 +84,19 @@ std::string StableId(std::string_view value) {
 void Emitter::prepare(const D2CNode& page) {
   std::map<std::string, size_t> counts;
   std::vector<std::string> order;
+  auto reserveVariables = [&](const std::string& css) {
+    if (css.find("var(") == std::string::npos) return;
+    static const std::regex variable(R"(var\(\s*(--[A-Za-z_0-9-]+))");
+    for (std::sregex_iterator it(css.begin(), css.end(), variable), end; it != end; ++it)
+      authoredVariables.insert((*it)[1].str());
+  };
   std::function<void(const D2CNode&)> visit = [&](const D2CNode& n) {
+    for (const auto& kv : n.paint) reserveVariables(kv.second);
+    for (const auto& run : n.runs) {
+      reserveVariables(run.color);
+      for (const auto& kv : run.decoration) reserveVariables(kv.second);
+    }
+    if (n.svg) reserveVariables(n.svg->body);
     if (!n.runs.empty()) {
       auto& family = n.runs[n.baseRun].family;
       if (!family.empty() && ++counts[family] == 1) order.push_back(family);
@@ -94,6 +106,7 @@ void Emitter::prepare(const D2CNode& page) {
     for (auto& c : n.children) visit(c);
   };
   visit(page);
+  for (size_t i = 2; authoredVariables.count(unitVariable); ++i) unitVariable = "--u" + std::to_string(i);
   size_t best = 0;
   for (auto& f : order)
     if (counts[f] > best) {
@@ -140,7 +153,8 @@ std::string Emitter::runHTML(const D2CNode& n) {
     if (r.size != base.size) s["font-size"] = Pixels(r.size);
     if (r.weight != base.weight) s["font-weight"] = std::to_string(r.weight);
     if (r.spacing != base.spacing) s["letter-spacing"] = Pixels(r.spacing);
-    if (r.color != base.color && !r.decoration.count("background")) s["color"] = r.color;
+    if ((r.color != base.color || r.colorProperty != base.colorProperty) &&
+        !r.decoration.count("background")) s[r.colorProperty] = r.color;
     if (r.family != base.family && !r.family.empty()) {
       auto f = font(r);
       if (!f.empty()) s["font-family"] = f;
@@ -224,9 +238,14 @@ void Emitter::emit(const D2CNode& n, const D2CNode& parent, bool relative, bool 
     case Kind::Placeholder:
       if (n.svg) {
         tag = "svg";
-        attrs += Attr("viewBox", ViewBox({0, 0, n.svg->bounds.width, n.svg->bounds.height})) +
+        attrs += Attr("viewBox", ViewBox(n.svg->body.find("var(") != std::string::npos ? n.svg->bounds :
+                                           Rect{0, 0, n.svg->bounds.width, n.svg->bounds.height})) +
                  Attr("aria-hidden", "true");
-        content = "<use" + Attr("href", "#" + symbol(*n.svg)) + "/>";
+        if (n.svg->body.find("var(") != std::string::npos) {
+          // Paint servers inherit from their defining SVG. Place themed stops inside the instance.
+          auto id = "v" + options.scopeId + "-" + std::to_string(++inlineVectors);
+          content = std::regex_replace(n.svg->body, std::regex("__ID([0-9]+)__"), id + "-$1");
+        } else content = "<use" + Attr("href", "#" + symbol(*n.svg)) + "/>";
       } else if (!url.empty()) {
         tag = "img";
         attrs += Attr("src", url) + Attr("alt", n.name);
@@ -292,6 +311,10 @@ std::string Emitter::write(const D2CNode& page, HTMLOutputMode mode) {
   if (fragment && id.empty()) {
     id = "p" + StableId(sprite + body + stylesheet(root, "", page.box.width));
     // Namespace symbol definitions and their local references within automatically scoped fragments.
+    if (inlineVectors) {
+      static const std::regex reference(R"re(( id="|url\(#)v-)re");
+      body = std::regex_replace(body, reference, "$1v" + id + "-");
+    }
     if (!sprite.empty()) {
       static const std::regex definition(R"re(( id="|url\(#)i)re");
       static const std::regex use(R"re(<use href="#i)re");

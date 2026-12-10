@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cmath>
 #include "pagx/html/HTMLWriter.h"
+#include "pagx/html/d2c/D2CColorBinding.h"
 #include "pagx/html/d2c/D2CConverter.h"
 #include "pagx/nodes/Composition.h"
 #include "pagx/nodes/Fill.h"
@@ -112,6 +113,12 @@ class SvgWriter {
     auto gid = id();
     std::string stops;
     for (auto* stop : g->colorStops) {
+      if (auto binding = ColorBinding::Read(stop)) {
+        stops += "<stop" + Attr("offset", std::clamp(stop->offset, 0.f, 1.f)) +
+                 (binding.property == "stop-color" ? Attr("style", std::string(binding.declaration))
+                                                   : Attr("stop-color", binding.cssValue())) + "/>";
+        continue;
+      }
       auto c = stop->color;
       c.alpha = 1;
       stops += "<stop" + Attr("offset", std::clamp(stop->offset, 0.f, 1.f)) +
@@ -126,16 +133,21 @@ class SvgWriter {
   std::string painter(const Element* e, bool contour) {
     if (e->nodeType() == NodeType::Fill) {
       auto* f = static_cast<const Fill*>(e);
-      auto col = contour ? "white" : source(f->color);
+      auto binding = contour ? ColorBinding{} : ColorBinding::Read(f, f->color);
+      auto col = contour ? "white" : binding ? binding.cssValue() : source(f->color);
       if (col.empty()) return {};
-      return Attr("fill", col) +
+      return (binding.property == "fill" ? Attr("style", std::string(binding.declaration))
+                                         : Attr("fill", col)) +
              (contour || f->alpha >= 0.999f ? "" : Attr("fill-opacity", f->alpha)) +
              (f->fillRule == FillRule::EvenOdd ? Attr("fill-rule", "evenodd") : "");
     }
     auto* s = static_cast<const Stroke*>(e);
-    auto col = contour ? "white" : source(s->color);
+    auto binding = contour ? ColorBinding{} : ColorBinding::Read(s, s->color);
+    auto col = contour ? "white" : binding ? binding.cssValue() : source(s->color);
     if (col.empty() || s->width <= 0) return {};
-    std::string attrs = Attr("fill", "none") + Attr("stroke", col) + Attr("stroke-width", s->width);
+    std::string attrs = Attr("fill", "none") +
+                        (binding.property == "stroke" ? Attr("style", std::string(binding.declaration))
+                                                      : Attr("stroke", col)) + Attr("stroke-width", s->width);
     if (!contour && s->alpha < 0.999f) attrs += Attr("stroke-opacity", s->alpha);
     if (!s->dashes.empty()) {
       std::string d;

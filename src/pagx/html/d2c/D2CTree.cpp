@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cmath>
 #include "pagx/html/HTMLWriter.h"
+#include "pagx/html/d2c/D2CColorBinding.h"
 #include "pagx/html/d2c/D2CConverter.h"
 #include "pagx/nodes/BlurFilter.h"
 #include "pagx/nodes/Composition.h"
@@ -71,11 +72,11 @@ bool HasPaint(const std::vector<Element*>& elements) {
   for (auto* e : elements) {
     if (e->nodeType() == NodeType::Fill) {
       auto* f = static_cast<const Fill*>(e);
-      if (f->color && f->alpha > 0) return true;
+      if ((f->color || ColorBinding::Read(f)) && f->alpha > 0) return true;
     }
     if (e->nodeType() == NodeType::Stroke) {
       auto* s = static_cast<const Stroke*>(e);
-      if (s->color && s->alpha > 0 && s->width > 0) return true;
+      if ((s->color || ColorBinding::Read(s)) && s->alpha > 0 && s->width > 0) return true;
     }
     if (e->nodeType() == NodeType::Group && HasPaint(static_cast<const Group*>(e)->elements))
       return true;

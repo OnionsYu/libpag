@@ -120,7 +120,7 @@ void MinHeight(Style& css) {
     css.erase(it);
   }
 }
-std::string Units(const std::string& s, bool rem) {
+std::string Units(const std::string& s, bool rem, const std::string& unit) {
   // Values are generated CSS. Quoted path geometry and matrix() arguments stay in their native units.
   static const std::regex tokens(R"re("[^"]*"|'[^']*'|(-?[0-9]*\.?[0-9]+)px)re");
   std::string out;
@@ -134,10 +134,33 @@ std::string Units(const std::string& s, bool rem) {
       continue;
     out.append(s, start, pos - start);
     auto value = m[1].str();
-    out += rem ? Number(std::stod(value) / 100, 4) + "rem" : "calc(" + value + " * var(--u))";
+    out += rem ? Number(std::stod(value) / 100, 4) + "rem" : "calc(" + value + " * var(" + unit + "))";
     start = pos + static_cast<size_t>(m.length());
   }
   return out + s.substr(start);
+}
+// Apply layout and palette rewrites only to generated CSS. A var() and its entire
+// fallback belong to the author, including any nested functions or units in its name.
+template <typename Transform>
+std::string OutsideVariables(const std::string& value, Transform transform) {
+  auto start = value.find("var(");
+  if (start == std::string::npos) return transform(value);
+  std::string out;
+  size_t last = 0;
+  while (start != std::string::npos) {
+    out += transform(value.substr(last, start - last));
+    auto end = start + 4;
+    size_t depth = 1;
+    while (end < value.size() && depth) {
+      char c = value[end++];
+      if (c == '(') ++depth;
+      else if (c == ')') --depth;
+    }
+    out.append(value, start, end - start);
+    last = end;
+    start = value.find("var(", last);
+  }
+  return out + transform(value.substr(last));
 }
 std::string Declarations(const Style& s) {
   std::string out;
@@ -158,7 +181,7 @@ std::string Emitter::font(const TextRun& r) {
   auto base = SlugClass(fam);
   if (base.empty()) base = "f";
   auto key = base;
-  for (size_t i = 2; fonts.count(key) && fonts[key] != fam; ++i)
+  for (size_t i = 2; (fonts.count(key) && fonts[key] != fam) || authoredVariables.count("--ff-" + key); ++i)
     key = base + "-" + std::to_string(i);
   fonts[key] = fam;
   weights[fam].insert(r.weight);
@@ -289,7 +312,7 @@ std::string Emitter::stylesheet(const Style& root, const std::string& selector, 
       css += "html{font-size:min(" + Pixels(cap * 100) + ",calc(100vw / " + Number(w / 100, 4) +
              "))}\n";
     else
-      variables["--u"] = "min(" + Pixels(cap) + ",calc(" +
+      variables[unitVariable] = "min(" + Pixels(cap) + ",calc(" +
                          std::string(selector.empty() ? "100vw" : "100cqw") + " / " + Number(w) +
                          "))";
   }
@@ -300,32 +323,39 @@ std::string Emitter::stylesheet(const Style& root, const std::string& selector, 
   for (auto& kv : rules) decls.emplace_back("." + kv.first, Declarations(kv.second));
   static const std::regex color(R"(#[0-9A-F]{6}\b|rgba\(\d+,\d+,\d+,[\d.]+\))");
   std::map<std::string, size_t> counts;
-  for (auto& kv : decls)
-    for (std::sregex_iterator i(kv.second.begin(), kv.second.end(), color), e; i != e; ++i)
-      ++counts[i->str()];
+  for (auto& kv : decls) {
+    OutsideVariables(kv.second, [&](const std::string& part) {
+      for (std::sregex_iterator it(part.begin(), part.end(), color), end; it != end; ++it)
+        ++counts[it->str()];
+      return std::string{};
+    });
+  }
   std::map<std::string, std::string> tokens;
+  size_t nextColor = 0;
   for (auto& kv : counts)
     if (kv.second >= 3) {
-      auto key = "--c" + std::to_string(tokens.size() + 1);
+      std::string key;
+      do { key = "--c" + std::to_string(++nextColor); } while (authoredVariables.count(key));
       tokens[kv.first] = "var(" + key + ")";
       variables[key] = kv.first;
     }
   if (!variables.empty()) css += target + "{" + Declarations(variables) + "}\n";
-  for (auto& kv : decls) {
-    auto& d = kv.second;
+  auto generated = [&](const std::string& part) {
     std::string sub;
     size_t last = 0;
-    for (std::sregex_iterator i(d.begin(), d.end(), color), e; i != e; ++i) {
+    for (std::sregex_iterator i(part.begin(), part.end(), color), e; i != e; ++i) {
       auto it = tokens.find(i->str());
       if (it == tokens.end()) continue;
       size_t pos = static_cast<size_t>(i->position());
-      sub.append(d, last, pos - last);
+      sub.append(part, last, pos - last);
       sub += it->second;
       last = pos + static_cast<size_t>(i->length());
     }
-    sub += d.substr(last);
-    css += prefix + kv.first + "{" + (units ? Units(sub, rem && selector.empty()) : sub) + "}\n";
-  }
+    sub += part.substr(last);
+    return units ? Units(sub, rem && selector.empty(), unitVariable) : sub;
+  };
+  for (const auto& kv : decls)
+    css += prefix + kv.first + "{" + OutsideVariables(kv.second, generated) + "}\n";
   return css;
 }
 std::string Emitter::headLinks() const {

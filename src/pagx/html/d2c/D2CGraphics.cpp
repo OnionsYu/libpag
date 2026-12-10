@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cmath>
 #include "pagx/html/HTMLWriter.h"
+#include "pagx/html/d2c/D2CColorBinding.h"
 #include "pagx/html/d2c/D2CConverter.h"
 #include "pagx/nodes/BackgroundBlurStyle.h"
 #include "pagx/nodes/BlurFilter.h"
@@ -117,7 +118,7 @@ void Fills(const std::vector<Element*>& elements, const Rect& box,
   for (auto* e : elements)
     if (e->nodeType() == NodeType::Fill) {
       auto* f = static_cast<const Fill*>(e);
-      auto color = PaintValue(f->color, f->alpha, box);
+      auto color = PaintValue(f, f->color, f->alpha, box);
       if (!color.empty()) backgrounds.push_back(std::move(color));
     }
 }
@@ -136,7 +137,7 @@ void GroupPaint(const Group* group, const Rect& box, std::vector<std::string>& b
     auto* p = static_cast<const Path*>(geometry);
     auto* f = First<Fill>(group->elements, NodeType::Fill);
     if (f) {
-      auto color = FirstColor(f->color, f->alpha);
+      auto color = FirstColor(f, f->color, f->alpha);
       std::string offset;
       if (rect->height <= 2 && rect->x <= 1 && Right(*rect) >= box.width - 1) {
         if (std::abs(Bottom(*rect) - box.height) <= 1) offset = "0 " + Pixels(-rect->height);
@@ -200,17 +201,23 @@ std::string PaintColor(const Color& color, float alpha) {
   return "rgba(" + std::to_string(r) + "," + std::to_string(g) + "," + std::to_string(b) + "," +
          Number(a, 3) + ")";
 }
-std::string FirstColor(const ColorSource* c, float alpha) {
+std::string FirstColor(const Node* owner, const ColorSource* c, float alpha) {
+  if (auto binding = ColorBinding::Read(owner, c)) return binding.cssValue(alpha);
   if (!c) return {};
   if (c->nodeType() == NodeType::SolidColor)
     return PaintColor(static_cast<const SolidColor*>(c)->color, alpha);
   auto* grad = AsGradient(c);
-  if (grad && !grad->colorStops.empty()) return PaintColor(grad->colorStops.front()->color, alpha);
+  if (grad && !grad->colorStops.empty()) {
+    auto* stop = grad->colorStops.front();
+    auto binding = ColorBinding::Read(stop);
+    return binding ? binding.cssValue(alpha) : PaintColor(stop->color, alpha);
+  }
   return {};
 }
-std::string PaintValue(const ColorSource* c, float alpha, const Rect& box) {
+std::string PaintValue(const Node* owner, const ColorSource* c, float alpha, const Rect& box) {
+  if (auto binding = ColorBinding::Read(owner, c)) return binding.cssValue(alpha);
   auto* g = AsGradient(c);
-  if (!g || g->colorStops.empty()) return FirstColor(c, alpha);
+  if (!g || g->colorStops.empty()) return FirstColor(owner, c, alpha);
   auto w = box.width, h = box.height;
   float sx = g->fitsToGeometry ? w : 1.f, sy = g->fitsToGeometry ? h : 1.f;
   double start = 0, step = 1;
@@ -219,7 +226,7 @@ std::string PaintValue(const ColorSource* c, float alpha, const Rect& box) {
     auto* l = static_cast<const LinearGradient*>(g);
     auto a = g->matrix.mapPoint(l->startPoint), b = g->matrix.mapPoint(l->endPoint);
     double dx = (b.x - a.x) * sx, dy = (b.y - a.y) * sy, len = std::hypot(dx, dy);
-    if (len < 1e-6 || w <= 0 || h <= 0) return FirstColor(c, alpha);
+    if (len < 1e-6 || w <= 0 || h <= 0) return FirstColor(owner, c, alpha);
     auto angle = std::atan2(dx, -dy);
     auto extent = std::abs(w * std::sin(angle)) + std::abs(h * std::cos(angle));
     start = ((a.x * sx - w / 2) * dx + (a.y * sy - h / 2) * dy) / len / extent + 0.5;
@@ -235,7 +242,8 @@ std::string PaintValue(const ColorSource* c, float alpha, const Rect& box) {
            " at " + Pixels(p.x * sx) + " " + Pixels(p.y * sy);
   }
   for (auto* stop : g->colorStops) {
-    auto color = PaintColor(stop->color, alpha);
+    auto binding = ColorBinding::Read(stop);
+    auto color = binding ? binding.cssValue(alpha) : PaintColor(stop->color, alpha);
     desc += ", " + (color.empty() ? "transparent" : color) + " " +
             Number(100 * (start + stop->offset * step), 1) + "%";
   }
@@ -278,10 +286,17 @@ Style Converter::paint(const Layer* l, const Rect& box, bool shape) {
                                   ? bg
                                   : "linear-gradient(" + bg + "," + bg + ")");
   }
+  if (auto* fill = First<Fill>(src->contents, NodeType::Fill); fill && backgrounds.size() == 1) {
+    auto binding = ColorBinding::Read(fill, fill->color);
+    if (binding.property == "background-color") {
+      css.erase("background");
+      css.insert(binding.cssProperty("background-color", fill->alpha));
+    }
+  }
   for (auto it = src->contents.rbegin(); it != src->contents.rend(); ++it)
     if ((*it)->nodeType() == NodeType::Stroke) {
       auto* s = static_cast<const Stroke*>(*it);
-      auto color = FirstColor(s->color, s->alpha);
+      auto color = FirstColor(s, s->color, s->alpha);
       if (color.empty() || s->width <= 0) continue;
       if (line) css.emplace("background", color);
       else if (!s->dashes.empty() && !css.count("outline")) {

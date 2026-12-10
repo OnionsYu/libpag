@@ -20,27 +20,32 @@
 #include <cmath>
 #include <set>
 #include "pagx/html/HTMLWriter.h"
+#include "pagx/html/d2c/D2CColorBinding.h"
 #include "pagx/html/d2c/D2CConverter.h"
 #include "pagx/nodes/DropShadowStyle.h"
 #include "pagx/nodes/Fill.h"
 #include "pagx/nodes/GlyphRun.h"
 #include "pagx/nodes/Text.h"
+#include "pagx/nodes/Stroke.h"
 
 namespace pagx::d2c {
 namespace {
 struct TextInput {
   const Text* text;
   const Fill* fill;
+  const Stroke* stroke;
 };
 
-void Collect(const std::vector<Element*>& elements, const Fill* inherited,
+void Collect(const std::vector<Element*>& elements, const Fill* inherited, const Stroke* inheritedStroke,
              std::vector<TextInput>& out) {
   auto* fill = First<Fill>(elements, NodeType::Fill);
   if (!fill) fill = inherited;
+  auto* stroke = First<Stroke>(elements, NodeType::Stroke);
+  if (!stroke) stroke = inheritedStroke;
   for (auto* e : elements) {
-    if (e->nodeType() == NodeType::Text) out.push_back({static_cast<const Text*>(e), fill});
+    if (e->nodeType() == NodeType::Text) out.push_back({static_cast<const Text*>(e), fill, stroke});
     else if (e->nodeType() == NodeType::Group || e->nodeType() == NodeType::TextBox)
-      Collect(static_cast<const Group*>(e)->elements, fill, out);
+      Collect(static_cast<const Group*>(e)->elements, fill, stroke, out);
   }
 }
 size_t Codepoints(const std::string& value) {
@@ -90,14 +95,14 @@ bool RestoreLines(const std::vector<TextInput>& texts, std::vector<TextRun>& run
 
 bool Converter::textNode(D2CNode& n, const Layer* l, float parentWidth) {
   std::vector<TextInput> texts;
-  Collect(l->contents, nullptr, texts);
+  Collect(l->contents, nullptr, nullptr, texts);
   auto* tb = First<TextBox>(l->contents, NodeType::TextBox);
   if (texts.empty()) {
     if (!tb && Metadata(l, "node-type") != "13") return false;
     n.runs.emplace_back();
   }
   std::set<std::string> baselines;
-  for (auto [t, f] : texts) {
+  for (auto [t, f, stroke] : texts) {
     TextRun r;
     r.text = t->text;
     r.family = t->fontFamily;
@@ -109,15 +114,21 @@ bool Converter::textNode(D2CNode& n, const Layer* l, float parentWidth) {
     else if (props.oblique)
       r.decoration["font-style"] = "oblique";
     if (f) {
-      auto color = FirstColor(f->color, f->alpha);
+      auto color = FirstColor(f, f->color, f->alpha);
       if (!color.empty()) r.color = color;
-      auto paintValue = PaintValue(f->color, f->alpha, n.box);
+      if (auto binding = ColorBinding::Read(f, f->color))
+        std::tie(r.colorProperty, r.color) = binding.cssProperty("color", f->alpha);
+      auto paintValue = PaintValue(f, f->color, f->alpha, n.box);
       if (paintValue.find("gradient(") != std::string::npos) {
         r.decoration["background"] = paintValue;
         r.decoration["background-clip"] = "text";
         r.decoration["-webkit-background-clip"] = "text";
         r.decoration["color"] = "transparent";
       }
+    }
+    if (stroke && stroke->width > 0 && stroke->alpha > 0) {
+      auto color = FirstColor(stroke, stroke->color, stroke->alpha);
+      if (!color.empty()) r.decoration["-webkit-text-stroke"] = Pixels(stroke->width) + " " + color;
     }
     auto& tc = Metadata(t, "text-case");
     if (tc == "1" || tc == "2" || tc == "3")
@@ -153,7 +164,7 @@ bool Converter::textNode(D2CNode& n, const Layer* l, float parentWidth) {
   }
   const auto& r = n.runs[n.baseRun];
   n.kind = Kind::Text;
-  n.textStyle = {{"font-size", Pixels(r.size)}, {"color", r.color}};
+  n.textStyle = {{"font-size", Pixels(r.size)}, {r.colorProperty, r.color}};
   for (auto& kv : r.decoration) n.textStyle[kv.first] = kv.second;
   if (r.weight != 400) n.textStyle["font-weight"] = std::to_string(r.weight);
   if (r.spacing) n.textStyle["letter-spacing"] = Pixels(r.spacing);

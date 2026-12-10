@@ -69,6 +69,9 @@ class Emitter {
   std::string templates = {};
   std::map<std::string, std::string> symbols = {};
   std::string sprite = {};
+  size_t inlineVectors = 0;
+  std::set<std::string> authoredVariables = {};
+  std::string unitVariable = "--u";
   void prepare(const D2CNode& page);
   std::string classFor(const std::string& hint, const Style& style, bool before = false);
   std::string font(const TextRun& run);

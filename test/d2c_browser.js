@@ -141,10 +141,53 @@ async function corpus(browser, args) {
   assert.equal(failures, 0, 'text or resource differences; inspect the case reports');
 }
 
+async function themedPaint(browser, cli, out) {
+  const src = path.join(out, 'theme.pagx'), dst = path.join(out, 'theme.html');
+  fs.writeFileSync(src, `<pagx width="320" height="140"><Resources>
+    <Composition id="icon" width="20" height="20"><Layer width="20" height="20">
+      <Group><Rectangle position="10,10" size="20,20"/><Fill><LinearGradient startPoint="0,0" endPoint="1,0">
+        <ColorStop offset="0" color="#12345677" data-css-color="stop-color: var(--theme, #123456)"/>
+        <ColorStop offset="1" color="#FFFFFF"/></LinearGradient></Fill></Group>
+      <Group><Ellipse position="10,10" size="4,4"/><Stroke width="2" data-css-color="var(--theme, #123456)"/></Group>
+    </Layer></Composition></Resources>
+    <Layer name="A" data-component-id="a" composition="@icon" width="20" height="20"/>
+    <Layer name="B" data-component-id="b" composition="@icon" x="40" width="20" height="20"/>
+    <Layer id="caption" y="50"><Text text="Brand"/><Fill alpha="0.5" data-css-color="var(--theme, #123456)"/></Layer>
+    </pagx>`);
+  execFileSync(cli, ['export', '--html-profile', 'd2c', '--html-fit', 'none', '--html-svg-icons', '--input', src, '--output', dst]);
+  const page = await openPage(browser, dst, 320);
+  try {
+    const values = await page.evaluate(() => {
+      const vectors = [...document.querySelectorAll('.page svg')];
+      const fallback = getComputedStyle(vectors[0].querySelector('stop')).stopColor;
+      const colors = ['rgb(170, 0, 0)', 'rgb(0, 0, 170)'];
+      const paints = vectors.map((svg, i) => {
+        svg.closest('[data-comp-id]').style.setProperty('--theme', colors[i]);
+        const gradient = svg.querySelector('linearGradient'), stop = gradient.querySelector('stop');
+        const usage = [...svg.querySelectorAll('[fill]')].find(el => el.getAttribute('fill') === 'url(#' + gradient.id + ')');
+        return [getComputedStyle(stop).stopColor, getComputedStyle(stop).stopOpacity,
+          getComputedStyle(svg.querySelector('[stroke]')).stroke, Boolean(usage && document.getElementById(gradient.id) === gradient)];
+      });
+      const caption = document.querySelector('.page [data-node-id="caption"]');
+      caption.style.setProperty('--theme', 'rgba(20,40,60,0.5)');
+      const canvas = document.createElement('canvas').getContext('2d');
+      canvas.fillStyle = getComputedStyle(caption).color;
+      canvas.fillRect(0, 0, 1, 1);
+      return { fallback, paints, alpha: canvas.getImageData(0, 0, 1, 1).data[3] };
+    });
+    assert.equal(values.fallback, 'rgb(18, 52, 86)');
+    assert.deepEqual(values.paints, ['rgb(170, 0, 0)', 'rgb(0, 0, 170)'].map(c => [c, '1', c, true]));
+    assert(Math.abs(values.alpha - 64) <= 1);
+  } finally {
+    await page.close();
+  }
+}
+
 async function responsive(browser, args) {
   const [cli, fragmentPair, out] = args;
   assert(out, 'responsive PAGX_CLI FRAGMENT_PAIR OUTPUT_DIR');
   fs.mkdirSync(out, { recursive: true });
+  await themedPaint(browser, cli, out);
   const near = (v, expected) => assert(Math.abs(v - expected) <= 0.5, v + ' differs from ' + expected);
   const page = await openPage(browser, fragmentPair, 900);
   try {

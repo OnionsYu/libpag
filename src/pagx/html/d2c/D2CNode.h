@@ -50,6 +50,7 @@ struct TextRun {
   float size = 12;
   float spacing = 0;
   std::string color = "#000000";
+  std::string colorProperty = "color";
   Style decoration = {};
 };
 
