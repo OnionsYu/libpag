@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <utility>
 #include "pagx/PAGXDocument.h"
+#include "pagx/html/HTMLTextBox.h"
 #include "pagx/html/importer/HTMLDetail.h"
 #include "pagx/html/importer/HTMLDiagnosticSink.h"
 #include "pagx/html/importer/HTMLIdAllocator.h"
@@ -37,6 +38,7 @@
 #include "pagx/nodes/TextBox.h"
 #include "pagx/types/Data.h"
 #include "pagx/utils/FontFileLoader.h"
+#include "pagx/utils/StringParser.h"
 #include "pagx/xml/XMLDOM.h"
 
 namespace pagx {
@@ -55,6 +57,31 @@ bool StrokesMatch(float widthA, const Color& colorA, float widthB, const Color& 
   if (!hasA) return true;
   constexpr float epsilon = 1e-3f;
   return std::fabs(widthA - widthB) < epsilon && colorA == colorB;
+}
+
+TextBox* RestoreEditableTextBox(PAGXDocument* document, const DOMNode& element) {
+  const auto* id = element.findAttribute("id");
+  auto* box = document->makeNode<TextBox>(id ? *id : "");
+  for (const auto& field : HTMLTextBoxDimensions) {
+    const auto* value = element.findAttribute(field.attribute);
+    if (value) ParseScalarFloat(*value, box->*field.value);
+  }
+  if (const auto* value = element.findAttribute("data-pagx-box-position")) {
+    const auto xy = ParseFloatList(*value);
+    if (xy.size() == 2 && std::isfinite(xy[0]) && std::isfinite(xy[1]))
+      box->position = {xy[0], xy[1]};
+  }
+  if (const auto* value = element.findAttribute("data-pagx-box-padding"))
+    box->padding = PaddingFromString(*value);
+  if (const auto* value = element.findAttribute("data-pagx-box-line-height"))
+    ParseScalarFloat(*value, box->lineHeight);
+  if (const auto* value = element.findAttribute("data-pagx-box-align"))
+    box->textAlign = TextAlignFromString(*value);
+  if (const auto* value = element.findAttribute("data-pagx-box-wrap"))
+    box->wordWrap = *value != "false";
+  if (const auto* value = element.findAttribute("data-pagx-box-overflow"))
+    box->overflow = OverflowFromString(*value);
+  return box;
 }
 
 }  // namespace
@@ -182,14 +209,21 @@ void HTMLTextFragmentBuilder::applyPagxTextMetadata(TextFragment& frag, const DO
 Layer* HTMLTextFragmentBuilder::buildPAGXTextHost(const std::shared_ptr<DOMNode>& element,
                                                   const std::vector<TextFragment>& fragments,
                                                   const HTMLBoxAttributes& box,
-                                                  const HTMLInheritedStyle& inherited) {
+                                                  const HTMLInheritedStyle& inherited,
+                                                  const DOMNode* innerBox) {
   Layer* textHost = nullptr;
   Layer* wrapper = buildTextHostLayers(element, box, /*hasBgVisuals=*/false,
                                        /*shrinkWidth=*/false, /*shrinkHeight=*/false, textHost);
   // Empty editable controls still own a box and an ID. Nonempty runs restore the source Text;
   // the visual glyph spans' line-height does not imply a PAGX TextBox.
+  auto* contents = &textHost->contents;
+  if (innerBox) {
+    auto* textBox = RestoreEditableTextBox(_document, *innerBox);
+    contents->push_back(textBox);
+    contents = &textBox->elements;
+  }
   if (!fragments.empty() && !fragments.front().text.empty()) {
-    populateTextHostContents(textHost->contents, fragments, inherited, box,
+    populateTextHostContents(*contents, fragments, inherited, box,
                              /*needsTextBox=*/false, /*isVertical=*/false, /*hasNoWrap=*/false,
                              _layerBuilder.paintTargets(wrapper).text);
   }
@@ -197,9 +231,11 @@ Layer* HTMLTextFragmentBuilder::buildPAGXTextHost(const std::shared_ptr<DOMNode>
   return wrapper;
 }
 
-Layer* HTMLTextFragmentBuilder::convertPAGXTextHost(const std::shared_ptr<DOMNode>& element,
+Layer* HTMLTextFragmentBuilder::convertPAGXTextHost(const std::shared_ptr<DOMNode>& layerElement,
                                                     const HTMLInheritedStyle& inherited,
-                                                    const HTMLBoxAttributes& containerBox) {
+                                                    const HTMLBoxAttributes& containerBox,
+                                                    const std::shared_ptr<DOMNode>& innerBox) {
+  const auto& element = innerBox ? innerBox : layerElement;
   // The generator emits glyph <span>s as direct children of the host container; the first one
   // carries the style (font size / colour) of the first rendered glyph.
   std::shared_ptr<DOMNode> firstSpan;
@@ -219,7 +255,9 @@ Layer* HTMLTextFragmentBuilder::convertPAGXTextHost(const std::shared_ptr<DOMNod
   // then through the first span. Both resolves are local to this host: the synthetic
   // pagx-font-* family must not be forwarded to the FontConfig fallback sink.
   HTMLInheritedStyle containerStyle =
-      _styleCascade.resolveInheritedStyle(element, inherited, /*recordFontFallbacks=*/false);
+      _styleCascade.resolveInheritedStyle(layerElement, inherited, /*recordFontFallbacks=*/false);
+  if (innerBox)
+    containerStyle = _styleCascade.resolveInheritedStyle(innerBox, containerStyle, false);
   HTMLInheritedStyle runStyle =
       firstSpan ? _styleCascade.resolveInheritedStyle(firstSpan, containerStyle,
                                                       /*recordFontFallbacks=*/false)
@@ -231,7 +269,8 @@ Layer* HTMLTextFragmentBuilder::convertPAGXTextHost(const std::shared_ptr<DOMNod
       const auto* value = element->findAttribute("value");
       if (!value || value->empty()) value = element->findAttribute("placeholder");
       frag.text = value ? *value : "";
-      return buildPAGXTextHost(element, {std::move(frag)}, containerBox, containerStyle);
+      return buildPAGXTextHost(layerElement, {std::move(frag)}, containerBox, containerStyle,
+                               innerBox.get());
     }
     // The rendered Unicode is authoritative, including edits made after export.
     frag.text.clear();
@@ -247,8 +286,9 @@ Layer* HTMLTextFragmentBuilder::convertPAGXTextHost(const std::shared_ptr<DOMNod
       else if (child->firstChild)
         pending.push_back(child->firstChild.get());
     }
-    if (frag.text.empty()) return nullptr;
-    return buildPAGXTextHost(element, {std::move(frag)}, containerBox, containerStyle);
+    if (frag.text.empty() && !innerBox) return nullptr;
+    return buildPAGXTextHost(layerElement, {std::move(frag)}, containerBox, containerStyle,
+                             innerBox.get());
   }
   if (frag.text.empty()) {
     return nullptr;

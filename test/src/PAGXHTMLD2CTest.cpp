@@ -27,6 +27,7 @@
 #include "pagx/html/d2c/D2CConverter.h"
 #include "pagx/nodes/Composition.h"
 #include "pagx/nodes/Text.h"
+#include "pagx/nodes/TextBox.h"
 #include "pagx/nodes/ViewModel.h"
 #include "tgfx/core/ImageCodec.h"
 #include "utils/CliTestUtils.h"
@@ -547,6 +548,55 @@ CLI_TEST(PAGXHTMLD2CTest, EditableInputsRestoreVisibleTextAndEmptyLayer) {
   EXPECT_EQ(empty->height, 20);
   EXPECT_EQ(empty->left, 12);
   EXPECT_EQ(empty->top, 8);
+}
+
+CLI_TEST(PAGXHTMLD2CTest, EditableTextBoxRoundTripPreservesItsOwnLayout) {
+  const auto source = R"(<pagx width="300" height="200"><Layer id="owner" width="250" height="120">
+    <TextBox id="inner" width="50%" left="10" top="7" height="100" padding="3,4,5,6"
+      lineHeight="22" textAlign="center"><Text text="Original copy" fontSize="16"/>
+      <Fill color="#002244"/></TextBox></Layer></pagx>)";
+  auto original = pagx::PAGXImporter::FromXML(source);
+  ASSERT_TRUE(original);
+  for (bool extractStyles : {false, true}) {
+    pagx::HTMLExportRequest options;
+    options.scopeId = "box";
+    options.text = pagx::HTMLTextMode::Editable;
+    options.semantics = true;
+    options.rendering.extractStyleSheet = extractStyles;
+    auto html =
+        pagx::HTMLExporter::ToHTML(*original, ProjectPath::Absolute("test/out/EditableBox"),
+                                   pagx::HTMLOutputMode::Fragment, options, nullptr, nullptr);
+    auto at = html.find(">Original copy<");
+    ASSERT_NE(at, std::string::npos);
+    html.replace(at + 1, std::string("Original copy").size(), "Edited &amp; longer");
+    auto imported = pagx::HTMLImporter::ParseString(
+        "<html><body style=\"width:300px;height:200px\">" + html + "</body></html>");
+    ASSERT_TRUE(imported);
+    auto restored = pagx::PAGXImporter::FromXML(pagx::PAGXExporter::ToXML(*imported));
+    ASSERT_TRUE(restored);
+    auto* layer = restored->findNode<pagx::Layer>("box-owner");
+    ASSERT_NE(layer, nullptr);
+    EXPECT_EQ(layer->width, 250);
+    EXPECT_TRUE(layer->children.empty());
+    ASSERT_EQ(layer->contents.size(), 1u);
+    ASSERT_EQ(layer->contents[0]->nodeType(), pagx::NodeType::TextBox);
+    auto* box = static_cast<const pagx::TextBox*>(layer->contents[0]);
+    EXPECT_EQ(box->id, "box-inner");
+    EXPECT_EQ(box->percentWidth, 50);
+    EXPECT_EQ(box->height, 100);
+    EXPECT_EQ(box->left, 10);
+    EXPECT_EQ(box->top, 7);
+    const auto& padding = original->findNode<pagx::TextBox>("inner")->padding;
+    EXPECT_EQ(box->padding.top, padding.top);
+    EXPECT_EQ(box->padding.right, padding.right);
+    EXPECT_EQ(box->padding.bottom, padding.bottom);
+    EXPECT_EQ(box->padding.left, padding.left);
+    EXPECT_EQ(box->textAlign, pagx::TextAlign::Center);
+    EXPECT_EQ(box->lineHeight, 22);
+    ASSERT_EQ(box->elements.size(), 2u);
+    ASSERT_EQ(box->elements[0]->nodeType(), pagx::NodeType::Text);
+    EXPECT_EQ(static_cast<const pagx::Text*>(box->elements[0])->text, "Edited & longer");
+  }
 }
 
 CLI_TEST(PAGXHTMLD2CTest, ExplicitLayoutKeepsHiddenChildrenAndNegativeGap) {

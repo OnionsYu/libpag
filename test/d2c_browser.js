@@ -414,11 +414,73 @@ async function responsive(browser, args) {
   console.log('Passed themed paints, invisible flex items, local flow hit testing, fragment isolation, text box sizing, editable line breaks and 24 viewport/fit checks.');
 }
 
+async function editableTextBoxes(browser, cli, out) {
+  const source = path.join(out, 'editable-boxes.pagx');
+  const html = path.join(out, 'editable-boxes.html');
+  const copy = '<Text text="Alpha Beta Gamma Delta" fontFamily="Arial" fontSize="16"/><Fill color="#002244"/>';
+  fs.writeFileSync(source, '<pagx width="330" height="600"><Layer layout="vertical" width="330">' +
+    '<Layer id="fixed" width="250" height="120"><TextBox width="75" height="100" lineHeight="22">' + copy + '</TextBox></Layer>' +
+    '<Layer id="percent" width="250" height="100"><TextBox width="50%" left="7" padding="3,4" lineHeight="22">' + copy + '</TextBox></Layer>' +
+    '<Layer id="edges" width="250" height="100"><TextBox left="10" right="20" top="8">' + copy + '</TextBox></Layer>' +
+    '<Layer id="intrinsic" width="60" height="30"><TextBox>' + copy + '</TextBox></Layer>' +
+    '<Layer id="anchor" width="250" height="30"><TextBox left="125" width="0" textAlign="center">' + copy + '</TextBox></Layer>' +
+    '<Layer id="grow" width="250" data-text-auto-resize="height"><TextBox width="75" lineHeight="22">' + copy + '</TextBox></Layer>' +
+    '<Layer id="next" width="30" height="10"><Rectangle size="30,10"/><Fill color="#000000"/></Layer></Layer></pagx>');
+  execFileSync(cli, ['export', '--input', source, '--output', html, '--html-layout', 'infer',
+    '--html-text', 'editable', '--html-semantics', '--html-fit', 'none']);
+  const page = await openPage(browser, html, 330);
+  try {
+    const result = await page.evaluate(async () => {
+      await document.fonts.ready;
+      const byId = id => document.getElementById(id);
+      const text = id => byId(id).querySelector('[data-pagx-editable]');
+      const rect = el => el.getBoundingClientRect();
+      const settle = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const range = document.createRange();
+      const lineCount = id => {
+        range.selectNodeContents(text(id));
+        return new Set(Array.from(range.getClientRects(), r => r.top)).size;
+      };
+      const anchor = rect(text('anchor'));
+      const anchorCenter = anchor.left + anchor.width / 2 - rect(byId('anchor')).left;
+      const boxes = () => ['percent', 'edges'].map(id => {
+        const r = rect(text(id)), owner = rect(byId(id));
+        return [r.width, r.left - owner.left, r.top - owner.top];
+      });
+      const before = boxes();
+      for (const id of ['percent', 'edges']) byId(id).style.width = '180px';
+      await settle();
+      const after = boxes();
+      const growing = text('grow'), original = growing.textContent;
+      const measure = () => [rect(byId('grow')).height, rect(byId('next')).top];
+      const initial = measure();
+      growing.textContent = original.repeat(3);
+      await settle();
+      const edited = measure();
+      growing.textContent = original;
+      await settle();
+      return { lines: ['fixed', 'intrinsic', 'anchor'].map(lineCount), anchorCenter,
+        fixed: [rect(byId('fixed')).width, rect(text('fixed')).width], before, after,
+        padding: getComputedStyle(text('percent')).paddingLeft, initial, edited, restored: measure() };
+    });
+    assert.deepEqual(result.lines, [4, 1, 1]);
+    assert(Math.abs(result.anchorCenter - 125) < 0.5);
+    assert.deepEqual(result.fixed, [250, 75]);
+    assert.deepEqual(result.before, [[125, 7, 0], [220, 10, 8]]);
+    assert.deepEqual(result.after, [[90, 7, 0], [150, 10, 8]]);
+    assert.equal(result.padding, '4px');
+    assert(result.edited[0] > result.initial[0]);
+    assert.equal(result.edited[0] - result.initial[0], result.edited[1] - result.initial[1]);
+    assert.deepEqual(result.restored, result.initial);
+  } finally { await page.close(); }
+}
+
 // Exercises the shared paint writer with independently selected design features. An optional
 // corpus directory adds the real artboard edit to the self-contained fragment and fit fixtures.
 async function integrated(browser, [cli, fragmentPair, out, corpusDir]) {
   assert(out, 'integrated PAGX_CLI FRAGMENT_PAIR OUTPUT_DIR [PAGXTEST_DIRECTORY]');
   fs.mkdirSync(out, { recursive: true });
+  await editableTextBoxes(browser, cli, out);
   const pair = await openPage(browser, fragmentPair, 900);
   try {
     const result = await pair.evaluate(() => {

@@ -30,6 +30,19 @@
 
 namespace pagx::html {
 
+std::shared_ptr<DOMNode> FindSoleElementChild(const std::shared_ptr<DOMNode>& parent) {
+  std::shared_ptr<DOMNode> only = nullptr;
+  for (auto c = parent->getFirstChild(); c; c = c->getNextSibling()) {
+    if (c->type == DOMNodeType::Element) {
+      if (only) return nullptr;
+      only = c;
+    } else if (c->type == DOMNodeType::Text) {
+      if (!IsBlankText(c->name)) return nullptr;
+    }
+  }
+  return only;
+}
+
 bool IsContainerTag(const std::string& tag) {
   return tag == "div" || tag == "section" || tag == "header" || tag == "footer" || tag == "main" ||
          tag == "aside" || tag == "nav" || tag == "article" || tag == "body";

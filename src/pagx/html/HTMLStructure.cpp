@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include "pagx/html/HTMLTextBox.h"
 #include "pagx/nodes/Font.h"
 #include "pagx/nodes/GlyphRun.h"
 #include "pagx/nodes/SolidColor.h"
@@ -48,7 +49,7 @@ bool SimpleCharacter(uint32_t cp) {
 }
 
 bool ReadText(const std::vector<Element*>& elements, const Text*& text, const Fill*& fill,
-              const TextBox*& box) {
+              const TextBox*& box, bool& ownsTextBox) {
   for (auto* e : elements) {
     switch (e->nodeType()) {
       case NodeType::Text:
@@ -65,14 +66,23 @@ bool ReadText(const std::vector<Element*>& elements, const Text*& text, const Fi
       case NodeType::TextBox:
       case NodeType::Group: {
         auto* group = static_cast<const Group*>(e);
+        const auto* previousText = text;
         if (e->nodeType() == NodeType::TextBox) {
           if (box) return false;
           box = static_cast<const TextBox*>(e);
-          if (box->writingMode != WritingMode::Horizontal) return false;
-        }
-        if (!BuildGroupMatrix(group).isIdentity() || !group->padding.isZero() ||
-            group->alpha != 1 || !ReadText(group->elements, text, fill, box))
+          if (box->writingMode != WritingMode::Horizontal || box->rotation != 0 || box->skew != 0 ||
+              box->anchor != Point{} || box->scale != Point{1, 1})
+            return false;
+        } else if (!BuildGroupMatrix(group).isIdentity() || !group->padding.isZero()) {
           return false;
+        }
+        if (group->alpha != 1 || !ReadText(group->elements, text, fill, box, ownsTextBox))
+          return false;
+        if (group == box) {
+          ownsTextBox = text != previousText;
+          if (!ownsTextBox && (!BuildGroupMatrix(group).isIdentity() || !group->padding.isZero()))
+            return false;
+        }
         break;
       }
       default:
@@ -84,6 +94,28 @@ bool ReadText(const std::vector<Element*>& elements, const Text*& text, const Fi
 
 std::string Attribute(const std::string& name, const std::string& value) {
   return " " + name + "=\"" + HTMLBuilder::EscapeAttr(value) + "\"";
+}
+
+// CSS percentages and opposing edges must continue to resolve against the outer layer after a
+// resize. LayoutNode rounds allocated extents up to whole pixels.
+void AppendTextBoxAxis(std::string& css, const char* extent, const char* start, const char* end,
+                       float percent, float leading, float trailing) {
+  const std::string prefix = std::string(";") + extent + ":";
+  if (std::isfinite(leading) && std::isfinite(trailing)) {
+    css += std::string(";") + start + ":" + Pixels(std::round(leading));
+    css += std::string(";") + end + ":" + Pixels(trailing);
+    const auto inset = leading + trailing;
+    const auto size = inset == 0 ? "100%" : "calc(100% - " + Pixels(inset) + ")";
+    css += prefix + "round(up," + size + ",1px)";
+  } else {
+    if (std::isfinite(percent)) {
+      const auto size = FloatToString(percent) + "%";
+      css += prefix + "round(up," + size + ",1px)";
+    }
+    if (std::isfinite(trailing)) {
+      css += std::string(";") + start + ":auto;" + end + ":" + Pixels(trailing);
+    }
+  }
 }
 }  // namespace
 
@@ -168,13 +200,32 @@ HTMLStructure::HTMLStructure(PAGXDocument& doc, const d2c::Frame& frame, const H
 bool HTMLStructure::paragraph(const Layer* l) {
   if (!l->children.empty() || Protected(l) || l->alpha != 1 || !l->padding.isZero()) return false;
   Paragraph p;
-  if (!ReadText(l->contents, p.text, p.fill, p.box) || !p.text || p.text->text.empty())
+  if (!ReadText(l->contents, p.text, p.fill, p.box, p.ownsTextBox) || !p.text ||
+      p.text->text.empty())
+    return false;
+  if (p.box && !p.ownsTextBox) {
+    const auto bounds = l->layoutBounds();
+    if (p.box->hasConstraints() || (std::isfinite(p.box->width) && p.box->width != bounds.width) ||
+        (std::isfinite(p.box->height) && p.box->height != bounds.height))
+      return false;
+  }
+  // A sibling TextBox without text is a layout descriptor for positioned design glyphs.
+  // A TextBox containing the text is a distinct coordinate system and owns its line breaks.
+  if (p.ownsTextBox &&
+      (std::find(l->contents.begin(), l->contents.end(), p.box) == l->contents.end() ||
+       !std::isnan(p.box->centerX) || !std::isnan(p.box->centerY) ||
+       p.box->paragraphAlign != ParagraphAlign::Near || !p.text->glyphRuns.empty() ||
+       (l->contentsPadding && !l->contentsPadding->isZero())))
     return false;
   auto* t = p.text;
   if (t->fontSize <= 0 || !std::isfinite(t->fontSize)) return false;
   p.flexible = Metadata(l, "text-auto-resize") == "height" ||
                Metadata(l, "cocraft-height-size-type") == "hug" ||
                (std::isnan(l->height) && (!p.box || std::isnan(p.box->height)));
+  if (p.ownsTextBox && (std::isfinite(p.box->height) || std::isfinite(p.box->percentHeight) ||
+                        (std::isfinite(p.box->top) && std::isfinite(p.box->bottom)))) {
+    p.flexible = false;
+  }
   p.lineHeight = p.box ? p.box->lineHeight : 0;
   if (options.text == HTMLTextMode::Editable && t->glyphRuns.empty()) {
     // Runtime-shaped text can already be emitted as Unicode by the fidelity writer. Keep its
@@ -382,13 +433,17 @@ bool HTMLStructure::grows(const Layer* l) const {
 bool HTMLStructure::omitted(const Layer* l) const {
   return covered.count(l);
 }
+const char* HTMLStructure::textTag(const Layer* l) const {
+  auto it = roles.find(l);
+  if (it != roles.end() && (it->second == "h1" || it->second == "h2" || it->second == "h3"))
+    return it->second.c_str();
+  if (it != roles.end() && it->second == "input" && options.controls) return "input";
+  return options.semantics ? "p" : "div";
+}
 const char* HTMLStructure::tag(const Layer* l) const {
   auto it = roles.find(l);
   if (editable(l)) {
-    if (it != roles.end() && (it->second == "h1" || it->second == "h2" || it->second == "h3"))
-      return it->second.c_str();
-    if (it != roles.end() && it->second == "input" && options.controls) return "input";
-    return options.semantics ? "p" : "div";
+    return paragraphs.at(l).ownsTextBox ? "div" : textTag(l);
   }
   if (it != roles.end() && (it->second == "section" || it->second == "header" ||
                             it->second == "footer" || it->second == "nav" || it->second == "main"))
@@ -438,11 +493,23 @@ void HTMLStructure::host(HTMLBuilder& out, const Layer* l, std::string& style, f
     return;
   }
   if (!editable(l)) return;
+  if (paragraphs.at(l).ownsTextBox) {
+    out.addAttr("data-pagx-textbox-host", "1");
+    return;
+  }
+  styleParagraph(out, l, style, alpha);
+}
+
+void HTMLStructure::styleParagraph(HTMLBuilder& out, const Layer* l, std::string& style,
+                                   float alpha) {
   const auto& p = paragraphs.at(l);
   auto* t = p.text;
   out.addAttr("data-pagx-font-family", t->fontFamily);
   out.addAttr("data-pagx-font-style", t->fontStyle);
-  out.addAttr("data-pagx-editable", d2c::Number(bounds.width, 4));
+  const float width = p.ownsTextBox
+                          ? p.box->layoutBounds().width - p.box->padding.left - p.box->padding.right
+                          : l->layoutBounds().width;
+  out.addAttr("data-pagx-editable", d2c::Number(std::max(0.f, width), 4));
   if (p.flexible) out.addAttr("data-pagx-auto-height", "true");
   auto family = "'" + EscapeCssFontFamily(t->fontFamily) + "',sans-serif";
   if (p.font) family = "'" + ctx.woff2Fonts.at(p.font).familyName + "'," + family;
@@ -466,35 +533,74 @@ void HTMLStructure::host(HTMLBuilder& out, const Layer* l, std::string& style, f
     if (!p.flexible && p.box->overflow == Overflow::Hidden) style += ";overflow:hidden";
     if (!p.box->wordWrap) style += ";white-space:pre";
   }
-  if (std::string_view(tag(l)) == "input") {
+  if (std::string_view(textTag(l)) == "input") {
     out.addAttr("type", emailFields.count(l) ? "email" : "text");
     out.addAttr("aria-label", t->text);
     out.addAttr("placeholder", t->text);
     style += ";appearance:none;background:transparent";
   }
 }
-bool HTMLStructure::writeLeaf(HTMLBuilder& out, const Layer* l) {
+
+void HTMLStructure::openTextBox(HTMLBuilder& out, const Layer* l, const Paragraph& p, float alpha) {
+  const auto& box = *p.box;
+  out.openTag(textTag(l));
+  if (!box.id.empty()) {
+    auto id = ctx.scope.empty() ? box.id : ctx.scope + "-" + box.id;
+    if (!ctx.scope.empty() && !ctx.instances.empty()) id += "-" + ctx.nextId("instance");
+    out.addAttr("id", id);
+  }
+  for (const auto& field : HTMLTextBoxDimensions) {
+    const float value = box.*field.value;
+    if (std::isfinite(value)) out.addAttr(field.attribute, FloatToString(value));
+  }
+  if (box.position != Point{})
+    out.addAttr("data-pagx-box-position",
+                FloatToString(box.position.x) + "," + FloatToString(box.position.y));
+  if (!box.padding.isZero()) out.addAttr("data-pagx-box-padding", PaddingToString(box.padding));
+  if (box.lineHeight > 0) out.addAttr("data-pagx-box-line-height", FloatToString(box.lineHeight));
+  if (box.textAlign != TextAlign::Start)
+    out.addAttr("data-pagx-box-align", TextAlignToString(box.textAlign));
+  if (!box.wordWrap) out.addAttr("data-pagx-box-wrap", "false");
+  if (box.overflow == Overflow::Hidden) out.addAttr("data-pagx-box-overflow", "hidden");
+  std::string style;
+  styleParagraph(out, l, style, alpha);
+  style += ";" + TextBoxLayoutCSS(&box);
+  AppendTextBoxAxis(style, "width", "left", "right", box.percentWidth, box.left, box.right);
+  AppendTextBoxAxis(style, "height", "top", "bottom", box.percentHeight, box.top, box.bottom);
+  if (!box.wordWrap || box.width == 0 ||
+      (std::isnan(box.width) && std::isnan(box.percentWidth) &&
+       (std::isnan(box.left) || std::isnan(box.right))))
+    style += ";white-space:pre";
+  if (box.lineHeight <= 0) style += ";line-height:normal";
+  if (TextStartsWithRTL(p.text->text)) style += ";direction:rtl";
+  out.addAttr("style", style);
+}
+
+bool HTMLStructure::writeLeaf(HTMLBuilder& out, const Layer* l, float alpha) {
   if (slots.count(l)) {
     out.closeTagWithHTML("");
     return true;
   }
   if (!editable(l)) return false;
   const auto& p = paragraphs.at(l);
-  if (std::string_view(tag(l)) == "input") {
+  if (p.ownsTextBox) {
+    out.closeTagStart();
+    openTextBox(out, l, p, alpha);
+  }
+  if (std::string_view(textTag(l)) == "input") {
     out.closeTagSelfClosing();
-    return true;
-  }
-  if (p.glyphs.empty()) {
+  } else if (p.glyphs.empty()) {
     out.closeTagWithHTML(HTMLBuilder::EscapeHTML(p.text->text));
-    return true;
+  } else {
+    std::string contents;
+    for (auto& g : p.glyphs) {
+      contents += "<span style=\"position:absolute;line-height:1;left:" + CssFloatToString(g.x) +
+                  "px" + ";top:" + CssFloatToString(g.y - p.text->fontSize) + "px" + "\">" +
+                  HTMLBuilder::EscapeHTML(g.value) + "</span>";
+    }
+    out.closeTagWithHTML(contents);
   }
-  std::string contents;
-  for (auto& g : p.glyphs) {
-    contents += "<span style=\"position:absolute;line-height:1;left:" + CssFloatToString(g.x) +
-                "px" + ";top:" + CssFloatToString(g.y - p.text->fontSize) + "px" + "\">" +
-                HTMLBuilder::EscapeHTML(g.value) + "</span>";
-  }
-  out.closeTagWithHTML(contents);
+  if (p.ownsTextBox) out.closeTag();
   return true;
 }
 std::string HTMLStructure::component(const Layer* l) const {
@@ -530,12 +636,15 @@ function update(){
  const changes=new Map();
  for(const e of texts){
   const s=states.get(e), value=e.textContent;
-  const design=value===s.text && Math.abs(e.clientWidth-s.width)<1;
+  const width=s.owner===e?e.clientWidth:contentWidth(e);
+  const design=value===s.text && Math.abs(width-s.width)<1;
   if(s.positioned && design && !e.firstElementChild)e.replaceChildren(...s.glyphs.map(n=>n.cloneNode(true)));
   if(s.positioned && !design && e.firstElementChild)e.textContent=value;
   if(e.hasAttribute('data-pagx-auto-height')){
    e.style.height=design?s.height:'auto';
-   if(!design)changes.set(e,e.offsetHeight-s.base);
+   const delta=design?0:e.offsetHeight-s.base;
+   if(s.owner!==e)s.owner.style.height=delta?(s.ownerBase+delta)+'px':s.ownerHeight;
+   changes.set(s.owner,delta);
   }
  }
  for(const e of blocks){
@@ -560,10 +669,16 @@ function update(){
 }
 const resize=window.ResizeObserver?new ResizeObserver(schedule):null;
 const observer=new MutationObserver(schedule);
+function contentWidth(e){
+ const style=getComputedStyle(e);
+ return e.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight);
+}
 for(const e of texts){
  const glyphs=Array.from(e.children);
+ const owner=e.parentElement.hasAttribute('data-pagx-textbox-host')?e.parentElement:e;
  states.set(e,{text:e.textContent,glyphs:glyphs.map(n=>n.cloneNode(true)),positioned:glyphs.length>0,
-  width:Number(e.dataset.pagxEditable),base:Number(e.dataset.pagxHeight)||e.offsetHeight,height:e.style.height});
+  width:Number(e.dataset.pagxEditable),base:Number(e.dataset.pagxHeight)||e.offsetHeight,height:e.style.height,
+  owner,ownerBase:owner.offsetHeight,ownerHeight:owner.style.height});
  observer.observe(e,{childList:true,characterData:true,subtree:true});
  if(resize)resize.observe(e);
 }

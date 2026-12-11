@@ -33,7 +33,7 @@ class HTMLStructure {
   const char* tag(const Layer* layer) const;
   bool omitted(const Layer* layer) const;
   void host(HTMLBuilder& out, const Layer* layer, std::string& style, float alpha);
-  bool writeLeaf(HTMLBuilder& out, const Layer* layer);
+  bool writeLeaf(HTMLBuilder& out, const Layer* layer, float alpha);
   std::string component(const Layer* layer) const;
   void beginChild(HTMLBuilder& out, const Layer* parent, size_t index) const;
   void endChild(HTMLBuilder& out, const Layer* parent, size_t index) const;
@@ -56,6 +56,7 @@ class HTMLStructure {
     std::vector<GlyphPosition> glyphs;
     float lineHeight = 0;
     bool flexible = false;
+    bool ownsTextBox = false;
   };
   const HTMLExportRequest& options;
   HTMLWriterContext& ctx;
@@ -81,6 +82,9 @@ class HTMLStructure {
   void infer(const Layer* layer, const std::vector<Layer*>& children);
   bool collectGrowth(const Layer* layer);
   bool editable(const Layer* layer) const;
+  const char* textTag(const Layer* layer) const;
+  void openTextBox(HTMLBuilder& out, const Layer* layer, const Paragraph& p, float alpha);
+  void styleParagraph(HTMLBuilder& out, const Layer* layer, std::string& style, float alpha);
   void diagnostic(const Layer* layer, const std::string& message) const;
 };
 }  // namespace pagx

@@ -94,6 +94,7 @@ std::string LayerTransformCSS(const Layer* layer);
 const char* AlignmentToCSS(Alignment alignment);
 const char* ArrangementToCSS(Arrangement arrangement);
 std::string PaddingToCSS(const Padding& padding);
+std::string TextBoxLayoutCSS(const TextBox* box);
 
 /**
  * Returns true if the text content's first strong directional character is RTL (Hebrew, Arabic,

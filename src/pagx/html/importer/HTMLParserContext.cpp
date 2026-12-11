@@ -1101,13 +1101,16 @@ Layer* HTMLParserContext::convertElement(const std::shared_ptr<DOMNode>& element
   if (!isPagxTextHost && element->findAttribute("data-pagx-text-part") != nullptr) {
     return nullptr;
   }
-  if (editable || (isPagxTextHost && IsContainerTag(tag))) {
+  auto innerBox =
+      element->findAttribute("data-pagx-textbox-host") ? FindSoleElementChild(element) : nullptr;
+  if (innerBox && !innerBox->findAttribute("data-pagx-editable")) innerBox.reset();
+  if (innerBox || editable || (isPagxTextHost && IsContainerTag(tag))) {
     // Per-glyph / TextModifier / TextPath container host: convert the whole container into a
     // single semantic Text layer instead of recursing into its PUA glyph spans.
     HTMLBoxAttributes box = _styleCascade->computeBoxAttributes(element);
     attachParentCamera(element, inherited);
     return _layerBuilder->wrapForMargin(
-        _textFragmentBuilder->convertPAGXTextHost(element, inherited, box), box);
+        _textFragmentBuilder->convertPAGXTextHost(element, inherited, box, innerBox), box);
   }
 
   if (tag == "br") {

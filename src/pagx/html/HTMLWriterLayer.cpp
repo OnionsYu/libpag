@@ -953,7 +953,7 @@ void HTMLWriter::flattenGroup(HTMLBuilder& out, const Group* group, float alpha,
   stateGuard.savedGeos.insert(stateGuard.savedGeos.end(), groupGeos.begin(), groupGeos.end());
 }
 
-void HTMLWriter::renderTextBoxWithSpans(HTMLBuilder& out, const TextBox* tb) {
+std::string TextBoxLayoutCSS(const TextBox* tb) {
   // TextBox with child elements: render as a positioned container with text styling.
   auto tbBounds = tb->layoutBounds();
   auto tbPos = tb->renderPosition();
@@ -1062,6 +1062,11 @@ void HTMLWriter::renderTextBoxWithSpans(HTMLBuilder& out, const TextBox* tb) {
   } else if (tb->writingMode != WritingMode::Vertical) {
     style += ";white-space:nowrap";
   }
+  return style;
+}
+
+void HTMLWriter::renderTextBoxWithSpans(HTMLBuilder& out, const TextBox* tb) {
+  auto style = TextBoxLayoutCSS(tb);
   // Defer the Overflow::Hidden emit until after tbSpans is collected: when the
   // TextBox has a known height and line-height we can translate tgfx's whole-line
   // drop semantics into CSS `-webkit-line-clamp`, which matches tgfx much more
@@ -2626,7 +2631,7 @@ void HTMLWriter::writeLayer(HTMLBuilder& out, const Layer* layer, float parentAl
     structure->host(out, layer, style, distributeAlpha ? parentAlpha : 1.f);
   }
   out.addAttr("style", style);
-  if (structure && structure->writeLeaf(out, layer)) return;
+  if (structure && structure->writeLeaf(out, layer, distributeAlpha ? parentAlpha : 1.f)) return;
 
   bool hasContent = !layer->contents.empty() || !layer->children.empty();
   if (layer->composition) {
