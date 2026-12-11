@@ -396,11 +396,11 @@ std::string FontLinks(const HTMLD2COptions& options,
         for (auto weight : kv.second)
           links += "<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=" +
                    URLSegment(kv.first) + ":wght@" + std::to_string(weight) +
-                   "&amp;display=swap\">\n";
+                   "&amp;display=swap\"/>\n";
       }
   if (!options.fontCSS.empty())
     links +=
-        "<link rel=\"stylesheet\" href=\"" + HTMLBuilder::EscapeAttr(options.fontCSS) + "\">\n";
+        "<link rel=\"stylesheet\" href=\"" + HTMLBuilder::EscapeAttr(options.fontCSS) + "\"/>\n";
   return links;
 }
 }  // namespace pagx

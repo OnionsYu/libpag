@@ -183,8 +183,8 @@ static std::string FinishHTMLPage(const HTMLPageContent& page, HTMLOutputMode mo
   }
   auto language = page.language.empty() ? "" : " lang=\"" + page.language + "\"";
   return "<!DOCTYPE html>\n<html" + language +
-         ">\n<head>\n<meta charset=\"utf-8\">\n"
-         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n" +
+         ">\n<head>\n<meta charset=\"utf-8\"/>\n"
+         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"/>\n" +
          page.head + "\n</head>\n<body>\n" + page.body + "\n</body>\n</html>\n";
 }
 
@@ -337,7 +337,7 @@ static HTMLPageContent BuildRenderedPage(PAGXDocument& doc, const d2c::Frame& fr
       measure = "1rem";
     }
     page.body =
-        "<div data-pagx-fit style=\"container-type:inline-size;overflow:hidden\">"
+        "<div data-pagx-fit=\"\" style=\"container-type:inline-size;overflow:hidden\">"
         "<i aria-hidden=\"true\" style=\"position:absolute;visibility:hidden;width:" +
         measure + "\"></i><div style=\"width:" + w + "px;transform-origin:0 0\">" + nativeHTML +
         "</div><script>(function(){const host=document.currentScript.parentElement,"
@@ -354,8 +354,8 @@ static HTMLPageContent BuildRenderedPage(PAGXDocument& doc, const d2c::Frame& fr
     page.head += "<style>\nhtml { margin:0;padding:0;min-width:" + w + "px;min-height:" + h +
                  "px }\nbody { margin:0;padding:0;width:" + w + "px;height:" + h +
                  "px;overflow:auto;font-family:sans-serif }\n</style>";
-    page.body = "<div data-pagx-viewport style=\"position:relative;width:" + w + "px;height:" + h +
-                "px;overflow:visible\">\n" + nativeHTML + "\n</div>";
+    page.body = "<div data-pagx-viewport=\"\" style=\"position:relative;width:" + w +
+                "px;height:" + h + "px;overflow:visible\">\n" + nativeHTML + "\n</div>";
   } else
     page.body = std::move(nativeHTML);
   if (!ctx.scope.empty()) {

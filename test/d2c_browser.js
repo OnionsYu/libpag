@@ -594,9 +594,18 @@ async function integrated(browser, [cli, fragmentPair, out, corpusDir]) {
     const formPage = await openPage(browser, form, 1920);
     try {
       const fields = await formPage.$$eval('input', inputs => inputs.map(input =>
-        [input.type, input.placeholder, input.getAttribute('aria-label')]));
-      assert.deepEqual(fields.map(field => field[0]), ['text', 'email', 'text']);
-      assert(fields.every(([, hint, label]) => hint && hint === label));
+        ({id: input.id, type: input.type, hint: input.placeholder, label: input.getAttribute('aria-label')})));
+      assert.deepEqual(fields.map(field => field.type), ['text', 'email', 'text']);
+      assert(fields.every(field => field.hint && field.hint === field.label));
+      const restored = path.join(out, 'form-roundtrip.pagx');
+      execFileSync(cli, ['import', form, '--html-no-snapshot', '--output', restored]);
+      const texts = await formPage.evaluate((xml, ids) => {
+        const doc = new DOMParser().parseFromString(xml, 'application/xml');
+        const layers = Array.from(doc.getElementsByTagName('Layer'));
+        return ids.map(id => layers.filter(l => l.getAttribute('id') === id).map(l =>
+          Array.from(l.getElementsByTagName('Text'), t => t.getAttribute('text'))));
+      }, fs.readFileSync(restored, 'utf8'), fields.map(field => field.id));
+      assert.deepEqual(texts, fields.map(field => [[field.hint]]));
     } finally { await formPage.close(); }
   }
   console.log('Passed shared writer fragment isolation, themed symbols, templates and 12 viewport configurations.');

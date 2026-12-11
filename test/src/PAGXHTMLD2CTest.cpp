@@ -550,6 +550,29 @@ CLI_TEST(PAGXHTMLD2CTest, EditableInputsRestoreVisibleTextAndEmptyLayer) {
   EXPECT_EQ(empty->top, 8);
 }
 
+CLI_TEST(PAGXHTMLD2CTest, FullRenderedPageImportsEditableTextWithFontLinks) {
+  auto doc = pagx::PAGXImporter::FromXML(R"(<pagx width="200" height="100">
+    <Layer id="copy" width="150" height="30"><Text text="Page content" fontFamily="Page Test Font"/>
+      <Fill color="#123456"/></Layer></pagx>)");
+  ASSERT_TRUE(doc);
+  pagx::HTMLExportRequest request;
+  request.text = pagx::HTMLTextMode::Editable;
+  request.googleFonts = true;
+  request.fontCSS = "https://fonts.example.test/a.css?first=1&second=2";
+  auto html =
+      pagx::HTMLExporter::ToHTML(*doc, ProjectPath::Absolute("test/out/HTMLFullPage"),
+                                 pagx::HTMLOutputMode::FullDocument, request, nullptr, nullptr);
+  ASSERT_NE(html.find("data-pagx-editable="), std::string::npos);
+  ASSERT_NE(html.find("a.css?first=1&amp;second=2"), std::string::npos);
+  auto restored = pagx::HTMLImporter::ParseString(html);
+  ASSERT_TRUE(restored);
+  std::vector<std::string> texts;
+  for (const auto& node : restored->nodes)
+    if (node->nodeType() == pagx::NodeType::Text)
+      texts.push_back(static_cast<const pagx::Text*>(node.get())->text);
+  EXPECT_EQ(texts, (std::vector<std::string>{"Page content"}));
+}
+
 CLI_TEST(PAGXHTMLD2CTest, EditableTextBoxRoundTripPreservesItsOwnLayout) {
   const auto source = R"(<pagx width="300" height="200"><Layer id="owner" width="250" height="120">
     <TextBox id="inner" width="50%" left="10" top="7" height="100" padding="3,4,5,6"
