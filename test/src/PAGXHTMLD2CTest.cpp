@@ -1076,6 +1076,31 @@ CLI_TEST(PAGXHTMLD2CTest, ArtboardImageSlotKeepsOtherLayerContent) {
   EXPECT_NE(html.find(">Caption<"), std::string::npos);
 }
 
+CLI_TEST(PAGXHTMLD2CTest, NestedForegroundPainterDoesNotPaintAnUnrelatedTitle) {
+  auto doc = pagx::PAGXImporter::FromXML(R"(<pagx width="100" height="80"><Resources>
+    <Composition id="comp" width="100" height="30"><Layer data-node-type="13">
+      <Text text="From comp"/><Fill color="#123456"/></Layer></Composition></Resources>
+    <Layer data-node-type="15" name="Board" width="100" height="80" composition="@comp">
+      <Text text="Title"/><Fill color="#BC2301"/><Group position="5,4"><Group>
+        <Rectangle size="90,70"/><Stroke color="#112233" width="2" placement="foreground"/>
+      </Group></Group><Layer y="50"><Text text="Child"/><Fill color="#123456"/></Layer>
+    </Layer></pagx>)");
+  ASSERT_TRUE(doc);
+  doc->applyLayout();
+  pagx::HTMLD2COptions options;
+  Converter converter(*doc, options);
+  pagx::HTMLD2CFrameReport report;
+  auto root = converter.buildPage(converter.frames(nullptr).front(), report);
+  ASSERT_EQ(root.children.size(), 4u);
+  EXPECT_EQ(root.children[0].plainText(), "Title");
+  EXPECT_EQ(root.children[1].plainText(), "From comp");
+  EXPECT_EQ(root.children[2].plainText(), "Child");
+  const auto& border = root.children[3];
+  EXPECT_TRUE(border.plainText().empty());
+  EXPECT_EQ(border.box, (pagx::Rect{5, 4, 90, 70}));
+  EXPECT_TRUE(border.paint.count("box-shadow"));
+}
+
 CLI_TEST(PAGXHTMLD2CTest, CompoundGeometryAndParentPainters) {
   auto doc = pagx::PAGXImporter::FromXML(
       R"(<pagx width="120" height="40">

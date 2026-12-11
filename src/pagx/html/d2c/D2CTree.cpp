@@ -383,26 +383,34 @@ bool Converter::graphic(D2CNode& n, const Layer* l, const Stats& counts, Point o
 // An ordinary PAGX layer may contain both painters and child layers. Keep original resources
 // and resolved element geometry, splitting its paint list at the same two phases as HTMLWriter.
 namespace {
+std::optional<LayerPlacement> PainterPlacement(const Element* e) {
+  if (e->nodeType() == NodeType::Fill) return static_cast<const Fill*>(e)->placement;
+  if (e->nodeType() == NodeType::Stroke) return static_cast<const Stroke*>(e)->placement;
+  return {};
+}
+
 bool SelectPaint(PAGXDocument& scratch, const std::vector<Element*>& elements, LayerPlacement phase,
-                 std::vector<Element*>& selected) {
-  bool paints = false, hasPainter = false, hasText = false;
-  for (auto* e : elements) {
-    if (e->nodeType() == NodeType::Fill || e->nodeType() == NodeType::Stroke) {
-      hasPainter = true;
-      auto placement = e->nodeType() == NodeType::Fill ? static_cast<Fill*>(e)->placement
-                                                       : static_cast<Stroke*>(e)->placement;
+                 std::vector<Element*>& selected, std::optional<LayerPlacement> consumer = {}) {
+  // A painter consumes the preceding geometry in its own scope. A later enclosing painter
+  // can also consume a group's geometry, while a painter inside that group cannot reach out.
+  bool implicitText = !consumer && phase == LayerPlacement::Background &&
+                      std::none_of(elements.begin(), elements.end(),
+                                   [](auto* e) { return PainterPlacement(e).has_value(); });
+  bool paints = false;
+  for (auto it = elements.rbegin(); it != elements.rend(); ++it) {
+    auto* e = *it;
+    const auto type = e->nodeType();
+    if (auto placement = PainterPlacement(e)) {
+      if (!consumer || placement == phase) consumer = placement;
       if (placement != phase) continue;
       paints = true;
-    } else if (e->nodeType() == NodeType::Group || e->nodeType() == NodeType::TextBox) {
+    } else if (type == NodeType::Group || type == NodeType::TextBox) {
       auto* group = static_cast<Group*>(e);
       std::vector<Element*> children;
-      if (!SelectPaint(scratch, group->elements, phase, children)) {
-        // An unpainted group contributes geometry to the enclosing scope's painter.
-        if (!HasPaint(group->elements) && TextSize(group->elements) == 0) selected.push_back(e);
-        continue;
-      }
+      bool childPaint = SelectPaint(scratch, group->elements, phase, children, consumer);
+      if (children.empty() || (!childPaint && consumer != phase)) continue;
       Group* view;
-      if (e->nodeType() == NodeType::TextBox) {
+      if (type == NodeType::TextBox) {
         auto* tb = scratch.makeNode<TextBox>();
         *tb = *static_cast<TextBox*>(e);
         view = tb;
@@ -412,12 +420,16 @@ bool SelectPaint(PAGXDocument& scratch, const std::vector<Element*>& elements, L
       }
       view->elements = std::move(children);
       e = view;
-      paints = true;
-    } else if (e->nodeType() == NodeType::Text)
-      hasText = true;
+      paints |= childPaint;
+    } else if (IsGeometry(type) || type == NodeType::Polystar || type == NodeType::Text) {
+      bool paintText = implicitText && type == NodeType::Text;
+      if (consumer != phase && !paintText) continue;
+      paints |= paintText;
+    }
     selected.push_back(e);
   }
-  return paints || (!hasPainter && hasText && phase == LayerPlacement::Background);
+  std::reverse(selected.begin(), selected.end());
+  return paints;
 }
 }  // namespace
 void Converter::buildPaintPhase(std::vector<D2CNode>& out, const Layer* l, LayerPlacement phase,
@@ -428,6 +440,14 @@ void Converter::buildPaintPhase(std::vector<D2CNode>& out, const Layer* l, Layer
   auto* view = paintScopes->makeNode<Layer>();
   view->name = l->name;
   view->id = l->id;
+  // With only one group left in this phase, its transform belongs to this paint node.
+  // Keep padded or translucent scopes intact for their own layout and compositing.
+  while (selected.size() == 1 && selected.front()->nodeType() == NodeType::Group) {
+    auto* group = static_cast<const Group*>(selected.front());
+    if (!group->padding.isZero() || group->alpha != 1) break;
+    view->matrix = view->matrix * BuildGroupMatrix(group);
+    selected = group->elements;
+  }
   view->contents = std::move(selected);
   auto first = out.size();
   build(out, view, false, offset, parentWidth);
