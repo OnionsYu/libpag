@@ -90,7 +90,7 @@ std::string Attribute(const std::string& name, const std::string& value) {
 bool HTMLStructure::Enabled(const HTMLExportRequest& o) {
   return o.text != HTMLTextMode::Preserve || o.layout == HTMLLayoutMode::Infer || o.semantics ||
          o.controls || o.templates || o.cullOccluded || o.graphics == HTMLGraphicsMode::Handoff ||
-         o.colorBindings || o.svgIcons || o.googleFonts || o.fit != HTMLD2CFit::None;
+         o.names || o.colorBindings || o.svgIcons || o.googleFonts || o.fit != HTMLD2CFit::None;
 }
 
 HTMLStructure::HTMLStructure(PAGXDocument& doc, const d2c::Frame& frame, const HTMLExportRequest& o,
@@ -102,10 +102,16 @@ HTMLStructure::HTMLStructure(PAGXDocument& doc, const d2c::Frame& frame, const H
     std::function<void(const d2c::D2CNode&)> visit = [&](const auto& n) {
       if (n.source) {
         if (o.semantics && !n.tag.empty()) roles.try_emplace(n.source, n.tag);
-        if (o.controls && n.kind == d2c::Kind::Input) roles[n.source] = "input";
+        if (o.controls && n.kind == d2c::Kind::Input) {
+          roles[n.source] = "input";
+          if (n.email) emailFields.insert(n.source);
+        }
+        if (o.controls && n.tag == "button") roles[n.source] = "button";
         if (o.graphics == HTMLGraphicsMode::Handoff && n.kind == d2c::Kind::Placeholder && !n.svg &&
-            !(n.useImageAsset && n.image && n.image->data))
+            !(n.useImageAsset && n.image && n.image->data)) {
           slots[n.source] = n.largeImage || n.image ? "png" : "svg";
+          if (n.image) slotImages[n.source] = n.image->filePath;
+        }
       }
       for (const auto& c : n.children) visit(c);
     };
@@ -115,6 +121,7 @@ HTMLStructure::HTMLStructure(PAGXDocument& doc, const d2c::Frame& frame, const H
   std::set<const Layer*> seen;
   std::function<void(const Layer*)> walk = [&](const Layer* l) {
     if (!l || !seen.insert(l).second) return;
+    if (cv && cv->omitted(l)) excludedFromFlow.insert(l);
     if (cv && o.cullOccluded && o.text == HTMLTextMode::Preserve && cv->omitted(l) &&
         std::string(cv->omitted(l)) == "covered")
       covered.insert(l);
@@ -126,18 +133,40 @@ HTMLStructure::HTMLStructure(PAGXDocument& doc, const d2c::Frame& frame, const H
   if (frame.layer) walk(frame.layer);
   else
     for (auto* l : doc.layers) walk(l);
+  std::function<bool(const std::vector<Element*>&)> collectText = [&](const auto& elements) {
+    bool found = false;
+    for (auto* e : elements) {
+      if (e->nodeType() == NodeType::Text) {
+        found = true;
+        auto* t = static_cast<const Text*>(e);
+        if (o.googleFonts && !t->fontFamily.empty())
+          fontWeights[t->fontFamily].insert(ParseFontStyleToCSS(t->fontStyle).weight);
+      } else if (e->nodeType() == NodeType::Group || e->nodeType() == NodeType::TextBox) {
+        found |= collectText(static_cast<const Group*>(e)->elements);
+      }
+    }
+    return found;
+  };
   for (auto* l : order) {
-    if (o.text != HTMLTextMode::Preserve && l->visible && !slots.count(l) && paragraph(l))
-      diagnostic(l, "editable text");
+    if (l->visible && (o.googleFonts || o.text != HTMLTextMode::Preserve || o.controls) &&
+        collectText(l->contents)) {
+      textLayers.insert(l);
+      auto role = roles.find(l);
+      if (!slots.count(l) && (o.text != HTMLTextMode::Preserve ||
+                              (o.controls && role != roles.end() && role->second == "input")))
+        paragraph(l);
+    }
     if (o.layout == HTMLLayoutMode::Infer && cv && cv->canReflow()) {
-      infer(l);
+      infer(l, l->children);
       collectGrowth(l);
     }
   }
+  if (!frame.layer && cv && cv->canReflow() && o.layout == HTMLLayoutMode::Infer)
+    infer(nullptr, doc.layers);
 }
 
 bool HTMLStructure::paragraph(const Layer* l) {
-  if (!l->children.empty() || Protected(l) || l->alpha != 1) return false;
+  if (!l->children.empty() || Protected(l) || l->alpha != 1 || !l->padding.isZero()) return false;
   Paragraph p;
   if (!ReadText(l->contents, p.text, p.fill, p.box) || !p.text || p.text->text.empty())
     return false;
@@ -147,6 +176,15 @@ bool HTMLStructure::paragraph(const Layer* l) {
                Metadata(l, "cocraft-height-size-type") == "hug" ||
                (std::isnan(l->height) && (!p.box || std::isnan(p.box->height)));
   p.lineHeight = p.box ? p.box->lineHeight : 0;
+  if (options.text == HTMLTextMode::Editable && t->glyphRuns.empty()) {
+    // Runtime-shaped text can already be emitted as Unicode by the fidelity writer. Keep its
+    // original host whenever the browser paragraph cannot reproduce the author's placement.
+    const auto origin = t->renderPosition();
+    if (origin.x != 0 || origin.y != 0 || t->renderFontSize() != t->fontSize ||
+        t->baseline != TextBaseline::LineBox || t->textAnchor != TextAnchor::Start || t->fauxBold ||
+        t->fauxItalic || (p.box && p.box->paragraphAlign != ParagraphAlign::Near))
+      return false;
+  }
   if (options.text == HTMLTextMode::Editable && !t->glyphRuns.empty()) {
     if (t->fauxItalic || t->fauxBold) return false;
     auto origin = t->renderPosition();
@@ -215,42 +253,100 @@ bool HTMLStructure::editable(const Layer* l) const {
   return it != paragraphs.end() && (!it->second.font || ctx.woff2Fonts.count(it->second.font));
 }
 
-void HTMLStructure::infer(const Layer* l) {
-  if (l->layout != LayoutMode::None || Protected(l) || l->children.size() < 2 ||
-      !l->contents.empty())
-    return;
-  std::vector<Rect> boxes;
-  for (auto* child : l->children) {
-    if (!child->visible || !child->includeInLayout || Protected(child)) return;
+void HTMLStructure::infer(const Layer* l, const std::vector<Layer*>& children) {
+  if ((l && (l->layout != LayoutMode::None || Protected(l))) || children.size() < 2) return;
+  auto integral = [](float v) { return std::isfinite(v) && v == std::round(v); };
+  std::vector<std::optional<Rect>> boxes;
+  for (auto* child : children) {
     auto r = child->layoutBounds();
     auto m = BuildLayerMatrix(child);
-    auto integral = [](float value) { return std::isfinite(value) && value == std::round(value); };
-    // CSS flex layout quantizes subpixels before painting. A translated vector painted at a
-    // fractional coordinate must keep its transform and original antialiasing.
-    if (r.width <= 0 || r.height <= 0 || m.tx < 0 || m.ty < 0 || !integral(r.width) ||
-        !integral(r.height) || !integral(m.tx) || !integral(m.ty))
-      return;
-    boxes.push_back({m.tx, m.ty, r.width, r.height});
+    // Browser flex layout rounds subpixels before painting. Keep fractional artwork and its
+    // original transform together. Children with an effect, mask or dynamic reference end a run.
+    if (!excludedFromFlow.count(child) && child->visible && child->includeInLayout &&
+        !Protected(child) && r.width > 0 && r.height > 0 && m.tx >= 0 && m.ty >= 0 &&
+        integral(r.width) && integral(r.height) && integral(m.tx) && integral(m.ty))
+      boxes.push_back(Rect{m.tx, m.ty, r.width, r.height});
+    else
+      boxes.push_back({});
   }
-  auto ordered = [&](bool row) {
-    for (size_t i = 1; i < boxes.size(); ++i)
-      if ((row ? boxes[i].x - d2c::Right(boxes[i - 1]) : boxes[i].y - d2c::Bottom(boxes[i - 1])) <
-          -0.01f)
-        return false;
-    return true;
+  auto endOf = [&](size_t start, bool row) {
+    size_t end = start + 1;
+    while (end < boxes.size() && boxes[end]) {
+      const auto &previous = *boxes[end - 1], &next = *boxes[end];
+      if (row ? next.x < d2c::Right(previous) : next.y < d2c::Bottom(previous)) break;
+      ++end;
+    }
+    return end;
   };
-  auto row = ordered(true);
-  if (!row && !ordered(false)) return;
-  inferred[l] = row ? "row" : "column";
-  float edge = 0;
-  for (size_t i = 0; i < boxes.size(); ++i) {
-    const auto& b = boxes[i];
-    margins[l->children[i]] =
-        ";position:relative;left:0;top:0;transform:none;flex:none;margin-left:" +
-        Pixels(b.x - (row ? edge : 0)) + ";margin-top:" + Pixels(b.y - (row ? 0 : edge));
-    edge = row ? d2c::Right(b) : d2c::Bottom(b);
+  for (size_t first = 0; first + 1 < boxes.size();) {
+    if (!boxes[first]) {
+      ++first;
+      continue;
+    }
+    auto horizontal = endOf(first, true), vertical = endOf(first, false);
+    bool row = horizontal >= vertical;
+    auto end = std::max(horizontal, vertical);
+    if (end == first + 1) {
+      ++first;
+      continue;
+    }
+    bool whole =
+        l && first == 0 && end == boxes.size() && l->contents.empty() && l->composition == nullptr;
+    std::string direction = row ? "row" : "column";
+    Point origin = {};
+    if (whole) inferred[l] = direction;
+    else {
+      origin = {boxes[first]->x, boxes[first]->y};
+      float right = 0, bottom = 0;
+      for (size_t i = first; i < end; ++i) {
+        const auto& r = *boxes[i];
+        origin.x = std::min(origin.x, r.x);
+        origin.y = std::min(origin.y, r.y);
+        right = std::max(right, d2c::Right(r));
+        bottom = std::max(bottom, d2c::Bottom(r));
+      }
+      runs[l].push_back({first, end - 1,
+                         "position:absolute;display:flex;align-items:flex-start;pointer-events:"
+                         "none;flex-direction:" +
+                             direction + ";left:" + Pixels(origin.x) + ";top:" + Pixels(origin.y) +
+                             ";width:" + Pixels(right - origin.x) +
+                             ";min-height:" + Pixels(bottom - origin.y)});
+    }
+    float edge = row ? origin.x : origin.y;
+    for (size_t i = first; i < end; ++i) {
+      const auto& b = *boxes[i];
+      auto* child = children[i];
+      auto& style = margins[child];
+      style = ";position:relative;left:0;top:0;flex:none;transform:";
+      style += child->matrix.isIdentity() ? "none" : "translate(0)";
+      style += ";margin-left:" + Pixels(b.x - (row ? edge : origin.x)) +
+               ";margin-top:" + Pixels(b.y - (row ? origin.y : edge));
+      if (!whole) style += ";pointer-events:auto";
+      edge = row ? d2c::Right(b) : d2c::Bottom(b);
+    }
+    diagnostic(l, "inferred " + direction + " [" + std::to_string(first) + "," +
+                      std::to_string(end) + ")");
+    first = end;
   }
-  diagnostic(l, "inferred " + inferred[l]);
+}
+
+void HTMLStructure::beginChild(HTMLBuilder& out, const Layer* parent, size_t index) const {
+  auto it = runs.find(parent);
+  if (it == runs.end()) return;
+  for (const auto& run : it->second)
+    if (run.first == index) {
+      out.openTag("div");
+      out.addAttr("data-pagx-layout", "group");
+      out.addAttr("style", run.style);
+      out.closeTagStart();
+      return;
+    }
+}
+void HTMLStructure::endChild(HTMLBuilder& out, const Layer* parent, size_t index) const {
+  auto it = runs.find(parent);
+  if (it != runs.end() && std::any_of(it->second.begin(), it->second.end(),
+                                      [index](const FlexRun& run) { return run.last == index; }))
+    out.closeTag();
 }
 
 bool HTMLStructure::collectGrowth(const Layer* l) {
@@ -300,16 +396,34 @@ const char* HTMLStructure::tag(const Layer* l) const {
   return "div";
 }
 void HTMLStructure::diagnostic(const Layer* l, const std::string& msg) const {
-  if (ctx.report) ctx.report->diagnostics.push_back(msg + ": " + l->id);
+  if (!ctx.report) return;
+  std::string path;
+  for (auto* instance : ctx.instances) path += instance->id + "/";
+  ctx.report->diagnostics.push_back(msg + ": " + path + (l ? l->id : "page"));
 }
 void HTMLStructure::host(HTMLBuilder& out, const Layer* l, std::string& style, float alpha) {
   const auto bounds = l->layoutBounds();
+  if (ctx.report && options.text != HTMLTextMode::Preserve && textLayers.count(l))
+    diagnostic(l, editable(l) ? "editable text" : "preserved text (shaping, paint or placement)");
+
+  if (auto role = roles.find(l); role != roles.end() && !editable(l)) {
+    if (role->second == "button") {
+      out.addAttr("role", "button");
+      if (options.controls) out.addAttr("tabindex", "0");
+    }
+    if (role->second == "h1" || role->second == "h2" || role->second == "h3") {
+      out.addAttr("role", "heading");
+      out.addAttr("aria-level", role->second.substr(1));
+    }
+  }
+  if (options.names) out.addAttr("data-po", Metadata(l, "page-offset"));
+  if (!ctx.sources) out.addAttr("data-comp-id", Metadata(l, "component-id"));
   if (inferred.count(l)) {
     style += ";display:flex;align-items:flex-start;flex-direction:" + inferred.at(l);
     out.addAttr("data-pagx-layout", inferred.at(l));
   }
   if (margins.count(l) && l != ctx.pageRoot) style += margins.at(l);
-  if (ctx.report) ++ctx.report->tags[tag(l)];
+
   if (!growth.empty()) {
     out.addAttr("data-pagx-height", d2c::Number(bounds.height, 4));
     if (!l->includeInLayout) out.addAttr("data-pagx-out-of-flow", "true");
@@ -319,6 +433,7 @@ void HTMLStructure::host(HTMLBuilder& out, const Layer* l, std::string& style, f
     out.addAttr("class", slot->second == "svg" ? "ph ph-icon" : "ph ph-img");
     out.addAttr("data-ph", l->name);
     out.addAttr("data-export", slot->second);
+    if (slotImages.count(l)) out.addAttr("data-src", slotImages.at(l));
     if (ctx.report) ++ctx.report->placeholders;
     return;
   }
@@ -332,7 +447,10 @@ void HTMLStructure::host(HTMLBuilder& out, const Layer* l, std::string& style, f
   auto family = "'" + EscapeCssFontFamily(t->fontFamily) + "',sans-serif";
   if (p.font) family = "'" + ctx.woff2Fonts.at(p.font).familyName + "'," + family;
   auto font = ParseFontStyleToCSS(t->fontStyle);
-  style += ";margin:0;padding:0;border:0;box-sizing:border-box;font-family:" + family +
+  // Reset user-agent paragraph/heading margins before the measured flex-item offsets. Use
+  // longhands so style extraction also preserves the authored left and top independently.
+  style.insert(0, "margin-top:0;margin-right:0;margin-bottom:0;margin-left:0;");
+  style += ";padding:0;border:0;box-sizing:border-box;font-family:" + family +
            ";font-size:" + Pixels(t->fontSize) +
            ";font-weight:" + std::to_string(p.font ? 400 : font.weight) +
            ";line-height:" + Pixels(p.lineHeight) + ";white-space:pre-wrap;overflow-wrap:anywhere";
@@ -349,7 +467,8 @@ void HTMLStructure::host(HTMLBuilder& out, const Layer* l, std::string& style, f
     if (!p.box->wordWrap) style += ";white-space:pre";
   }
   if (std::string_view(tag(l)) == "input") {
-    out.addAttr("type", "text");
+    out.addAttr("type", emailFields.count(l) ? "email" : "text");
+    out.addAttr("aria-label", t->text);
     out.addAttr("placeholder", t->text);
     style += ";appearance:none;background:transparent";
   }

@@ -18,9 +18,11 @@
 
 #pragma once
 
+#include <algorithm>
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <string_view>
 #include <unordered_set>
 #include "pagx/HTMLD2COptions.h"
 #include "pagx/PAGXDocument.h"
@@ -28,20 +30,27 @@
 namespace pagx {
 class Image;
 
+std::string StableId(std::string_view value);
+std::string URLSegment(const std::string& value);
+bool Publish(const std::filesystem::path& path, std::string_view content, std::string* error);
+
 // Supplies external bytes to layout, native rasterization and both resource sinks for one export.
 class HTMLResourceLocator {
  public:
   HTMLResourceLocator(PAGXDocument& document, const HTMLD2COptions& options)
-      : document(document), options(options) {}
+      : document(document), options(options) {
+  }
   ~HTMLResourceLocator();
   void prepare();
   std::filesystem::path pathFor(const std::string& source);
-  bool supplied(const Image* image) const { return bound.count(const_cast<Image*>(image)) != 0; }
+  bool supplied(const Image* image) const {
+    return std::find(bound.begin(), bound.end(), image) != bound.end();
+  }
 
  private:
   PAGXDocument& document;
   const HTMLD2COptions& options;
   std::optional<std::map<std::string, std::filesystem::path>> hashes;
-  std::unordered_set<Image*> bound;
+  std::vector<Image*> bound;
 };
 }  // namespace pagx

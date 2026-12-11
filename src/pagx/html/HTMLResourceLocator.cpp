@@ -33,6 +33,31 @@ std::string Lower(std::string value) {
   return value;
 }
 }  // namespace
+std::string StableId(std::string_view value) {
+  uint64_t hash = 14695981039346656037ULL;
+  for (unsigned char c : value) {
+    hash ^= c;
+    hash *= 1099511628211ULL;
+  }
+  return std::to_string(hash);
+}
+
+std::string URLSegment(const std::string& value) {
+  constexpr char hex[] = "0123456789ABCDEF";
+  std::string out;
+  for (unsigned char c : value) {
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' ||
+        c == '_' || c == '.' || c == '~')
+      out += static_cast<char>(c);
+    else {
+      out += '%';
+      out += hex[c >> 4];
+      out += hex[c & 15];
+    }
+  }
+  return out;
+}
+
 fs::path HTMLResourceLocator::pathFor(const std::string& source) {
   if (source.rfind("hash:", 0) == 0) {
     auto fragment = source.find('#', 5);
@@ -52,14 +77,13 @@ fs::path HTMLResourceLocator::pathFor(const std::string& source) {
       static const std::set<std::string> extensions = {".png",  ".jpg",  ".jpeg", ".gif",
                                                        ".webp", ".avif", ".svg"};
       for (auto& path : entries)
-        if (extensions.count(Lower(path.extension().string())))
-          {
-            auto key = path.stem().string();
-            auto suffix = key.find('#');
-            auto digest = Lower(key.substr(0, suffix));
-            if (suffix != std::string::npos) digest += key.substr(suffix);
-            hashes->emplace(std::move(digest), path);
-          }
+        if (extensions.count(Lower(path.extension().string()))) {
+          auto key = path.stem().string();
+          auto suffix = key.find('#');
+          auto digest = Lower(key.substr(0, suffix));
+          if (suffix != std::string::npos) digest += key.substr(suffix);
+          hashes->emplace(std::move(digest), path);
+        }
     }
     auto it = hashes->find(hash);
     return it == hashes->end() ? fs::path{} : it->second;
@@ -98,7 +122,7 @@ void HTMLResourceLocator::prepare() {
           entry->second = Data::MakeWithCopy(data->bytes(), data->size());
       }
       if (entry->second) {
-        bound.insert(image);
+        bound.push_back(image);
         image->data = entry->second;
       }
     }

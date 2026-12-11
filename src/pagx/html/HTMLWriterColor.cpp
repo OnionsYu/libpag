@@ -344,6 +344,19 @@ std::string HTMLWriter::colorToSVGFill(const ColorSource* src, float* outAlpha, 
     }
     return "none";
   }
+  struct DefsScope {
+    HTMLBuilder*& sink;
+    HTMLBuilder* previous;
+    ~DefsScope() {
+      sink = previous;
+    }
+  } scope{_defs, _defs};
+  auto type = src->nodeType();
+  if (_ctx->localPaintDefs &&
+      (type == NodeType::LinearGradient || type == NodeType::RadialGradient ||
+       type == NodeType::ConicGradient || type == NodeType::DiamondGradient) &&
+      d2c::ColorBinding::HasBoundStop(static_cast<const Gradient*>(src)))
+    _defs = _ctx->localPaintDefs;
   if (src->nodeType() == NodeType::SolidColor) {
     auto sc = static_cast<const SolidColor*>(src);
     if (outAlpha) {

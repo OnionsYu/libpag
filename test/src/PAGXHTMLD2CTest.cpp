@@ -28,6 +28,7 @@
 #include "pagx/nodes/Composition.h"
 #include "pagx/nodes/Text.h"
 #include "pagx/nodes/ViewModel.h"
+#include "tgfx/core/ImageCodec.h"
 #include "utils/CliTestUtils.h"
 #include "utils/PAGXImageTestUtils.h"
 #include "utils/PAGXTestUtils.h"
@@ -513,6 +514,102 @@ CLI_TEST(PAGXHTMLD2CTest, EditableRoundTripReadsCurrentUnicodeOnce) {
       EXPECT_EQ(t->fontFamily, "Demo");
     }
   EXPECT_EQ(texts, (std::vector<std::string>{"新文字"}));
+}
+
+CLI_TEST(PAGXHTMLD2CTest, ExplicitLayoutKeepsHiddenChildrenAndNegativeGap) {
+  auto doc = pagx::PAGXImporter::FromXML(R"(<pagx width="100" height="30">
+    <Layer layout="horizontal" gap="-4" width="100" height="30">
+      <Layer width="20" height="12"/><Layer id="hidden" visible="false" width="30" height="15"/>
+      <Layer id="flow" width="40" height="10"/>
+    </Layer></pagx>)");
+  ASSERT_TRUE(doc);
+  for (bool semantic : {false, true}) {
+    pagx::HTMLExportRequest options;
+    options.rendering.extractStyleSheet = false;
+    options.semantics = semantic;
+    options.scopeId = "board";
+    auto html =
+        pagx::HTMLExporter::ToHTML(*doc, ProjectPath::Absolute("test/out/HTMLFlow"),
+                                   pagx::HTMLOutputMode::Fragment, options, nullptr, nullptr);
+    EXPECT_NE(html.find("visibility:hidden;pointer-events:none;flex-shrink:0;width:30px;height:"
+                        "15px;margin-left:-4px"),
+              std::string::npos);
+    EXPECT_NE(html.find("id=\"board-hidden\""), std::string::npos);
+    auto item = html.find("id=\"board-flow\"");
+    ASSERT_NE(item, std::string::npos);
+    EXPECT_NE(html.substr(item, html.find('>', item) - item).find("margin-left:-4px"),
+              std::string::npos);
+  }
+}
+
+CLI_TEST(PAGXHTMLD2CTest, BackdropUsesOnlyPrecedingPaintInEachInstance) {
+  auto doc = pagx::PAGXImporter::FromXML(R"(<pagx width="100" height="40"><Resources>
+    <Composition id="component" width="12" height="12">
+      <Layer id="blend" width="12" height="12" blendMode="plusDarker">
+        <Rectangle position="6,6" size="12,12"/><Fill color="#777777"/></Layer>
+    </Composition></Resources><Layer id="board" name="Artboard" width="50" height="20" data-node-type="15">
+      <Layer><Rectangle position="6,6" size="12,12"/><Fill color="#ff0000"/></Layer>
+      <Layer composition="@component" width="12" height="12"/>
+      <Layer><Rectangle position="30,6" size="12,12"/><Fill color="#0000ff"/></Layer>
+      <Layer composition="@component" width="12" height="12" matrix="1,0,0,1,24,0"/>
+      <Layer><Rectangle position="25,10" size="50,20"/><Fill color="#00ff00"/></Layer>
+    </Layer></pagx>)");
+  ASSERT_TRUE(doc);
+  auto* blend = doc->findNode<pagx::Layer>("blend");
+  ASSERT_TRUE(blend);
+  ASSERT_EQ(blend->blendMode, pagx::BlendMode::PlusDarker);
+  auto dir = ProjectPath::Absolute("test/out/HTMLInstanceBackdrop");
+  pagx::HTMLExportRequest request;
+  request.frameIndex = 1;
+  request.rendering.rasterScale = 1;
+  auto html = pagx::HTMLExporter::ToHTML(*doc, dir, pagx::HTMLOutputMode::Fragment, request,
+                                         nullptr, nullptr);
+  ASSERT_NE(html.find("pagx_pd_1"), std::string::npos);
+  for (size_t i = 0; i < 2; ++i) {
+    auto img = tgfx::ImageCodec::MakeFrom(dir + "/pd_" + std::to_string(i) + ".png");
+    ASSERT_TRUE(img);
+    auto info = tgfx::ImageInfo::Make(img->width(), img->height(), tgfx::ColorType::RGBA_8888,
+                                      tgfx::AlphaType::Unpremultiplied);
+    std::vector<uint8_t> pixels(info.byteSize());
+    ASSERT_TRUE(img->readPixels(info, pixels.data()));
+    auto center = (info.height() / 2 * info.width() + info.width() / 2) * 4;
+    EXPECT_EQ(pixels[center], i == 0 ? 255 : 0);
+    EXPECT_EQ(pixels[center + 1], 0);
+    EXPECT_EQ(pixels[center + 2], i == 1 ? 255 : 0);
+  }
+}
+
+CLI_TEST(PAGXHTMLD2CTest, IndependentScopedRenderedFragments) {
+  auto doc = pagx::PAGXImporter::FromXML(R"xml(<pagx width="375" height="100"><Resources>
+    <Composition id="card"><Layer id="ink" width="20" height="20">
+      <Path data="M0 0L20 0L10 20Z"/><Fill color="#123456" data-css-color="var(--brand,var(--theme,#ff00ff))"/></Layer></Composition>
+    </Resources><Layer id="one" data-component-id="card" width="20" height="20" composition="@card"/>
+    <Layer id="two" data-component-id="card" width="20" height="20" x="40" composition="@card"/>
+    <Layer id="text" width="110" height="20" x="70"><Text text="Hello"/><Fill color="#334455"/></Layer>
+    </pagx>)xml");
+  ASSERT_TRUE(doc);
+  auto dir = ProjectPath::Absolute("test/out/HTMLRenderedFragments");
+  std::filesystem::create_directories(dir);
+  std::string pair = "<html><body style=\"margin:0;font-size:19px\">";
+  for (auto* id : {"first", "second"}) {
+    pagx::HTMLExportRequest request;
+    request.scopeId = id;
+    request.fit = pagx::HTMLD2CFit::Auto;
+    request.colorBindings = request.svgIcons = request.templates = request.sourceMap = true;
+    request.text = pagx::HTMLTextMode::Editable;
+    pagx::HTMLD2CReport report;
+    std::string error;
+    auto html = pagx::HTMLExporter::ToHTML(*doc, dir + "/assets", pagx::HTMLOutputMode::Fragment,
+                                           request, &report, &error);
+    ASSERT_FALSE(html.empty()) << error;
+    ASSERT_EQ(report.frames.size(), 1u);
+    EXPECT_EQ(report.frames.front().templates, 1u);
+    EXPECT_EQ(report.frames.front().svgSymbols, 1u);
+    EXPECT_NE(html.find("var(--brand,var(--theme,#123456))"), std::string::npos);
+    pair += "<div style=\"width:" + std::string(id == std::string("first") ? "240" : "375") +
+            "px\">" + html + "</div>";
+  }
+  std::ofstream(dir + "/pair.html") << pair + "</body></html>";
 }
 
 CLI_TEST(PAGXHTMLD2CTest, ClippedViewportAndSubpixelCurve) {

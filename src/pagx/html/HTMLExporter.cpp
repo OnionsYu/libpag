@@ -22,6 +22,7 @@
 #include "pagx/PAGXExporter.h"
 #include "pagx/html/HTMLBuilder.h"
 #include "pagx/html/HTMLPage.h"
+#include "pagx/html/HTMLResourceLocator.h"
 #include "pagx/html/HTMLStructure.h"
 #include "pagx/html/HTMLStyleExtractor.h"
 #include "pagx/html/HTMLWriter.h"
@@ -173,7 +174,7 @@ static std::string RoundCoordinatesInHTML(const std::string& html) {
 // ToHTML / ToFile
 //==============================================================================
 
-std::string FinishHTMLPage(const HTMLPageContent& page, HTMLOutputMode mode) {
+static std::string FinishHTMLPage(const HTMLPageContent& page, HTMLOutputMode mode) {
   if (mode == HTMLOutputMode::Fragment) {
     auto contents = page.head + (page.head.empty() ? "" : "\n") + page.body;
     return page.scopeAttribute.empty()
@@ -187,31 +188,17 @@ std::string FinishHTMLPage(const HTMLPageContent& page, HTMLOutputMode mode) {
          page.head + "\n</head>\n<body>\n" + page.body + "\n</body>\n</html>\n";
 }
 
-bool PrepareHTMLDocument(PAGXDocument& doc) {
-  if (!doc.isLayoutApplied()) {
-    doc.applyLayout();
-  }
-  return doc.isLayoutApplied() && !doc.hasUnresolvedImports();
-}
-
-std::string BuildHTML(PAGXDocument& doc, const d2c::Frame& frame, HTMLOutputMode mode,
-                      const HTMLExportRequest& request, HTMLWriterContext& ctx,
-                      d2c::Converter* converter, HTMLD2CFrameReport& report) {
+static HTMLPageContent BuildRenderedPage(PAGXDocument& doc, const d2c::Frame& frame,
+                                         HTMLOutputMode mode, const HTMLExportRequest& request,
+                                         HTMLWriterContext& ctx, d2c::Converter* converter,
+                                         HTMLD2CFrameReport& report) {
   const auto& options = request.rendering;
-  if (request.graphics == HTMLGraphicsMode::Handoff && request.text == HTMLTextMode::Authored &&
-      request.layout == HTMLLayoutMode::Infer && request.semantics && request.controls) {
-    auto tree = converter->buildPage(frame, report);
-    d2c::Assets assets(ctx);
-    d2c::Emitter handoff(request, report, assets, *ctx.sources);
-    auto parts = handoff.content(tree, mode);
-    if (!assets.error.empty()) ctx.resourceError = assets.error;
-    return FinishHTMLPage(parts, mode);
-  }
   ctx.colorBindings = request.colorBindings;
+  ctx.svgSymbols = request.svgIcons;
   const bool fragment = mode == HTMLOutputMode::Fragment;
   ctx.scope = request.scopeId;
-  if (fragment && ctx.scope.empty() && HTMLStructure::Enabled(request)) {
-    ctx.scope = "p" + d2c::StableId(PAGXExporter::ToXML(doc) + "#" + std::to_string(frame.index));
+  if (fragment && ctx.scope.empty() && (HTMLStructure::Enabled(request) || request.sourceMap)) {
+    ctx.scope = "p" + StableId(PAGXExporter::ToXML(doc) + "#" + std::to_string(frame.index));
   }
   std::optional<HTMLStructure> structure;
   if (HTMLStructure::Enabled(request)) {
@@ -224,10 +211,9 @@ std::string BuildHTML(PAGXDocument& doc, const d2c::Frame& frame, HTMLOutputMode
   ctx.docHeight = frame.bounds.height;
   ctx.rasterScale = std::clamp(options.rasterScale, 0.01f, 4.0f);
 
-  // Pre-pass: for every compatible PlusDarker Layer, render a cropped backdrop PNG with the layer
-  // temporarily hidden. The resulting base64 data URLs are consumed by writeLayer below to emit an
-  // SVG filter (feImage + feComposite arithmetic) that matches tgfx PlusDarker pixel-for-pixel.
-  HTMLPlusDarkerRenderer::RenderAll(doc, &ctx, ctx.plusDarkerBackdrops);
+  // Sample the preceding paint for each compatible PlusDarker occurrence on this page.
+  // The layer writer embeds each sample in its arithmetic SVG filter.
+  HTMLPlusDarkerRenderer::RenderAll(doc, &ctx);
 
   // Pre-pass: build WOFF2 fonts for embedded vector fonts. Each Font resource that contains
   // only vector glyphs (Glyph.path, no Glyph.image) is converted to a minimal OpenType-CFF
@@ -285,13 +271,13 @@ std::string BuildHTML(PAGXDocument& doc, const d2c::Frame& frame, HTMLOutputMode
   if (frame.layer) {
     writer.writeLayer(body, frame.layer);
   } else {
-    for (auto* layer : doc.layers) {
+    for (size_t i = 0; i < doc.layers.size(); ++i) {
+      auto* layer = doc.layers[i];
+      if (structure) structure->beginChild(body, nullptr, i);
       // A layer referenced as another layer's mask is a clip shape, not content. Importers keep it
       // visible for downstream consumers, so the visibility check alone cannot skip it.
-      if (writer.maskReferenceLayers.count(layer) != 0) {
-        continue;
-      }
-      writer.writeLayer(body, layer);
+      if (!writer.maskReferenceLayers.count(layer)) writer.writeLayer(body, layer);
+      if (structure) structure->endChild(body, nullptr, i);
     }
   }
 
@@ -325,7 +311,8 @@ std::string BuildHTML(PAGXDocument& doc, const d2c::Frame& frame, HTMLOutputMode
 
   if (options.extractStyleSheet) {
     nativeHTML = HTMLStyleExtractor::Extract(
-        nativeHTML, ctx.scope.empty() ? "" : "[data-pagx-scope=\"" + ctx.scope + "\"] ");
+        nativeHTML, ctx.scope.empty() ? "" : "[data-pagx-scope=\"" + ctx.scope + "\"] ",
+        &report.cssClasses);
   }
 
   HTMLPageContent page;
@@ -334,9 +321,10 @@ std::string BuildHTML(PAGXDocument& doc, const d2c::Frame& frame, HTMLOutputMode
                    ? (ctx.docWidth <= 750 ? HTMLD2CFit::Rem : HTMLD2CFit::Scale)
                    : request.fit;
   if (structure) nativeHTML += structure->finish();
-  if (!request.fontCSS.empty())
-    page.head +=
-        "<link rel=\"stylesheet\" href=\"" + HTMLBuilder::EscapeAttr(request.fontCSS) + "\">\n";
+  if (request.googleFonts || !request.fontCSS.empty()) {
+    page.head += FontLinks(
+        request, structure ? structure->fontWeights : std::map<std::string, std::set<int>>{});
+  }
   if (report.fit != HTMLD2CFit::None) {
     auto cap = (report.fit == HTMLD2CFit::Vw || report.fit == HTMLD2CFit::Rem)
                    ? std::max(1.f, 750.f / ctx.docWidth)
@@ -375,6 +363,26 @@ std::string BuildHTML(PAGXDocument& doc, const d2c::Frame& frame, HTMLOutputMode
     if (fragment) page.scopeAttribute = attr;
     else
       page.body = "<div" + attr + ">" + page.body + "</div>";
+  }
+  return page;
+}
+
+std::string BuildHTML(PAGXDocument& doc, const d2c::Frame& frame, HTMLOutputMode mode,
+                      const HTMLExportRequest& request, HTMLWriterContext& ctx,
+                      d2c::Converter* converter, HTMLD2CFrameReport& report) {
+  HTMLPageContent page;
+  // The complete authored handoff preset has a public component-class and asset-slot contract.
+  // Other combinations keep the native layer writer, including selectively requested slots.
+  if (request.graphics == HTMLGraphicsMode::Handoff && request.text == HTMLTextMode::Authored &&
+      request.layout == HTMLLayoutMode::Infer && request.semantics && request.controls &&
+      request.sourceMap && request.colorBindings) {
+    auto tree = converter->buildPage(frame, report);
+    d2c::Assets assets(ctx);
+    d2c::Emitter handoff(request, report, assets, *ctx.sources);
+    page = handoff.content(tree, mode);
+    if (!assets.error.empty()) ctx.resourceError = assets.error;
+  } else {
+    page = BuildRenderedPage(doc, frame, mode, request, ctx, converter, report);
   }
   return FinishHTMLPage(page, mode);
 }

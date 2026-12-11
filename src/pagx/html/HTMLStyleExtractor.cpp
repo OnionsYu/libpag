@@ -658,7 +658,9 @@ static bool IsPosInsideRange(size_t pos, const std::vector<std::pair<size_t, siz
 // Extract
 //==============================================================================
 
-std::string HTMLStyleExtractor::Extract(const std::string& html, const std::string& scope) {
+std::string HTMLStyleExtractor::Extract(const std::string& html, const std::string& scope,
+                                        size_t* classCount) {
+  if (classCount) *classCount = 0;
   if (html.empty()) return html;
   auto tags = Tokenize(html);
 
@@ -1025,6 +1027,7 @@ std::string HTMLStyleExtractor::Extract(const std::string& html, const std::stri
 
   // Pass 3: insert <style> block before </head>. Skipped entirely when every class
   // was inlined in Pass 1.5, so we never emit an empty <style></style>.
+  if (classCount) *classCount = classRules.size();
   if (classRules.empty()) {
     return output;
   }

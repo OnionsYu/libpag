@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <regex>
 #include "pagx/html/HTMLBuilder.h"
+#include "pagx/html/HTMLResourceLocator.h"
 #include "pagx/nodes/Image.h"
 #include "tgfx/core/UTF.h"
 
@@ -73,14 +74,6 @@ std::string FitScript(HTMLD2CFit fit, float width, bool fragment) {
   return js;
 }
 }  // namespace
-std::string StableId(std::string_view value) {
-  uint64_t hash = 14695981039346656037ULL;
-  for (unsigned char c : value) {
-    hash ^= c;
-    hash *= 1099511628211ULL;
-  }
-  return std::to_string(hash);
-}
 void Emitter::prepare(const D2CNode& page) {
   std::map<std::string, size_t> counts;
   std::vector<std::string> order;

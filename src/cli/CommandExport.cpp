@@ -718,9 +718,7 @@ static int ExportToHTML(const ExportOptions& options) {
   for (auto& error : document->errors) {
     std::cerr << "pagx export: warning: " << error << "\n";
   }
-  if (!PrepareDocumentForRendering(document.get(), nullptr, "pagx export")) {
-    return 1;
-  }
+  const auto importWarnings = document->errors.size();
 
   std::string errorMsg;
   auto request = HTMLExportRequest::D2C(options.d2c);
@@ -743,6 +741,8 @@ static int ExportToHTML(const ExportOptions& options) {
   std::vector<std::string> written;
   bool ok = HTMLExporter::ToFiles(*document, options.outputFile, request, &written,
                                   options.htmlReport ? &report : nullptr, &errorMsg);
+  for (size_t i = importWarnings; i < document->errors.size(); ++i)
+    std::cerr << "pagx export: warning: " << document->errors[i] << "\n";
   for (auto& file : written) std::cout << "pagx export: wrote " << file << "\n";
   if (options.htmlReport) {
     std::cout << "positioning-conflicts=" << report.positioningConflicts

@@ -20,6 +20,7 @@
 #include <cmath>
 #include <regex>
 #include "pagx/html/HTMLBuilder.h"
+#include "pagx/html/HTMLResourceLocator.h"
 #include "pagx/html/d2c/D2CEmitter.h"
 
 namespace pagx::d2c {
@@ -381,10 +382,17 @@ std::string Emitter::stylesheet(const Style& root, const std::string& selector, 
   return css;
 }
 std::string Emitter::headLinks() const {
+  return FontLinks(options, weights);
+}
+}  // namespace pagx::d2c
+
+namespace pagx {
+std::string FontLinks(const HTMLD2COptions& options,
+                      const std::map<std::string, std::set<int>>& weights) {
   std::string links;
   if (options.googleFonts)
     for (auto& kv : weights)
-      if (!SystemFont(kv.first)) {
+      if (!d2c::SystemFont(kv.first)) {
         for (auto weight : kv.second)
           links += "<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=" +
                    URLSegment(kv.first) + ":wght@" + std::to_string(weight) +
@@ -395,4 +403,4 @@ std::string Emitter::headLinks() const {
         "<link rel=\"stylesheet\" href=\"" + HTMLBuilder::EscapeAttr(options.fontCSS) + "\">\n";
   return links;
 }
-}  // namespace pagx::d2c
+}  // namespace pagx

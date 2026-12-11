@@ -35,8 +35,11 @@ class HTMLStructure {
   void host(HTMLBuilder& out, const Layer* layer, std::string& style, float alpha);
   bool writeLeaf(HTMLBuilder& out, const Layer* layer);
   std::string component(const Layer* layer) const;
+  void beginChild(HTMLBuilder& out, const Layer* parent, size_t index) const;
+  void endChild(HTMLBuilder& out, const Layer* parent, size_t index) const;
   void recordComponent(const std::string& id, const HTMLBuilder& out, size_t start);
   std::string finish();
+  std::map<std::string, std::set<int>> fontWeights;
 
  private:
   struct GlyphPosition {
@@ -61,12 +64,21 @@ class HTMLStructure {
   std::map<const Layer*, std::string> roles;
   std::map<const Layer*, std::string> growth;
   std::map<const Layer*, std::string> inferred;
+  struct FlexRun {
+    size_t first, last;
+    std::string style;
+  };
+  std::map<const Layer*, std::vector<FlexRun>> runs;
   std::map<const Layer*, std::string> margins;
   std::map<const Layer*, std::string> slots;
+  std::map<const Layer*, std::string> slotImages;
+  std::set<const Layer*> emailFields;
+  std::set<const Layer*> textLayers;
   std::set<const Layer*> covered;
+  std::set<const Layer*> excludedFromFlow;
   std::map<std::string, std::pair<size_t, std::string>> components;
   bool paragraph(const Layer* layer);
-  void infer(const Layer* layer);
+  void infer(const Layer* layer, const std::vector<Layer*>& children);
   bool collectGrowth(const Layer* layer);
   bool editable(const Layer* layer) const;
   void diagnostic(const Layer* layer, const std::string& message) const;

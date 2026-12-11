@@ -22,6 +22,7 @@
 #include <string>
 #include <vector>
 #include "base/utils/MathUtil.h"
+#include "pagx/HTMLD2COptions.h"
 #include "pagx/html/HTMLStaticImageRenderer.h"
 #include "pagx/html/HTMLWriter.h"
 #include "pagx/html/d2c/D2CColorBinding.h"
@@ -1281,10 +1282,20 @@ std::string HTMLWriter::getOrCreatePathDef(const std::string& d) {
     return it->second;
   }
   std::string id = _ctx->nextId("p");
+  if (_ctx->svgSymbols) {
+    _defs->openTag("symbol");
+    _defs->addAttr("id", id);
+    _defs->addAttr("overflow", "visible");
+    _defs->closeTagStart();
+  }
   _defs->openTag("path");
-  _defs->addAttr("id", id);
+  if (!_ctx->svgSymbols) _defs->addAttr("id", id);
   _defs->addAttr("d", d);
   _defs->closeTagSelfClosing();
+  if (_ctx->svgSymbols) {
+    _defs->closeTag();
+    if (_ctx->report) ++_ctx->report->svgSymbols;
+  }
   _ctx->pathDefIds[d] = id;
   return id;
 }

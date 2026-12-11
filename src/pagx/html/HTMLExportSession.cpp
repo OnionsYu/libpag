@@ -23,7 +23,8 @@
 #include "pagx/html/HTMLPage.h"
 #include "pagx/html/HTMLResourceLocator.h"
 #include "pagx/html/HTMLWriter.h"
-#include "pagx/html/d2c/D2CEmitter.h"
+#include "pagx/html/d2c/D2CConverter.h"
+#include "pagx/html/d2c/D2CSourceMap.h"
 #if defined(PAG_BUILD_HTML) || defined(PAG_BUILD_PPT)
 #include "pagx/utils/MemZipWriter.h"
 #endif
@@ -42,6 +43,7 @@ struct Session {
   HTMLD2CReport* report;
   std::string* error;
   HTMLResourceLocator resources{document, options};
+  HTMLD2COptions analysisOptions = options;
   std::optional<d2c::Converter> converter = {};
   std::vector<Frame> frames = {};
 
@@ -57,13 +59,17 @@ struct Session {
     if (!options.fontCSS.empty() && !std::regex_match(options.fontCSS, cssURL))
       return Fail(error, "fontCSS must be an HTTP(S) stylesheet URL");
     resources.prepare();
-    if (!PrepareHTMLDocument(document))
-      return Fail(error, "document layout failed or external imports are unresolved");
+    if (!document.isLayoutApplied()) document.applyLayout();
+    if (!document.isLayoutApplied()) return Fail(error, "document layout failed");
+    if (document.hasUnresolvedImports())
+      return Fail(error, "unresolved import directive, run 'pagx resolve' first");
     bool select = options.artboards || options.frameIndex || !options.frameName.empty();
     if (select || options.sourceMap || options.layout == HTMLLayoutMode::Infer ||
         options.semantics || options.controls || options.cullOccluded ||
         options.graphics == HTMLGraphicsMode::Handoff) {
-      converter.emplace(document, options);
+      if (options.graphics == HTMLGraphicsMode::Render && options.text != HTMLTextMode::Preserve)
+        analysisOptions.cullOccluded = false;
+      converter.emplace(document, analysisOptions);
     }
     if (select) {
       frames = converter->frames(error);
@@ -89,7 +95,7 @@ struct Session {
     auto drawing =
         converter && options.graphics == HTMLGraphicsMode::Render ? converter->drawingFrame(f) : f;
     std::optional<d2c::SourceMap> sources;
-    if (options.sourceMap || options.graphics == HTMLGraphicsMode::Handoff) {
+    if (options.sourceMap) {
       sources.emplace(drawing.layer, document.layers, *converter);
       ctx.sources = &*sources;
     }
@@ -120,7 +126,7 @@ bool DiskContext(HTMLWriterContext& ctx, fs::path dir, std::string* error) {
   if (ec)
     return Fail(error, "unable to create resource directory " + dir.string() + ": " + ec.message());
   ctx.staticImgDir = dir.string();
-  ctx.staticImgUrlPrefix = d2c::URLSegment(dir.filename().string()) + "/";
+  ctx.staticImgUrlPrefix = URLSegment(dir.filename().string()) + "/";
   return true;
 }
 std::string Filename(std::string value) {
@@ -153,7 +159,6 @@ std::vector<fs::path> Destinations(const fs::path& requested, const std::vector<
   return paths;
 }
 }  // namespace
-namespace d2c {
 // A page and each of its disk resources become visible only after a complete write.
 bool Publish(const fs::path& path, std::string_view content, std::string* error) {
   std::error_code ec;
@@ -177,7 +182,7 @@ bool Publish(const fs::path& path, std::string_view content, std::string* error)
   fs::remove(stage, ec);
   return ok;
 }
-}  // namespace d2c
+
 std::string HTMLExporter::ToHTML(PAGXDocument& doc, const std::string& dir, HTMLOutputMode mode,
                                  const HTMLExportRequest& options, HTMLD2CReport* report,
                                  std::string* error) {
@@ -210,7 +215,7 @@ static bool WriteFiles(PAGXDocument& doc, const std::string& filePath,
     if (!DiskContext(ctx, dir, error)) return false;
     HTMLD2CFrameReport stats;
     auto html = session.render(session.frames[i], HTMLOutputMode::FullDocument, ctx, stats);
-    if (html.empty() || !d2c::Publish(dst, html, error)) return false;
+    if (html.empty() || !Publish(dst, html, error)) return false;
     session.completed(std::move(stats));
     if (writtenFiles) writtenFiles->push_back(paths[i].string());
   }

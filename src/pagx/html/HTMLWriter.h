@@ -59,7 +59,6 @@ class HTMLStructure;
 struct HTMLD2CFrameReport;
 class MemZipWriter;
 class HTMLWriterContext;
-bool PrepareHTMLDocument(PAGXDocument& document);
 class LinearGradient;
 class RadialGradient;
 class ConicGradient;
@@ -181,6 +180,9 @@ class HTMLWriterContext {
   std::vector<const Layer*> instances = {};
   HTMLResourceLocator* resources = nullptr;
   bool colorBindings = false;
+  bool svgSymbols = false;
+  HTMLBuilder* localPaintDefs = nullptr;
+  const Layer* activeLayer = nullptr;
   std::string boundColor(const Node* owner, const Node* source, const Color& color,
                          float alpha = 1.f) const;
   HTMLStructure* structure = nullptr;
@@ -249,7 +251,7 @@ class HTMLWriterContext {
   // walks the tree. When a Layer pointer is present here, the writer emits an SVG filter that
   // composites the backdrop via feImage + feComposite arithmetic instead of the mix-blend-mode
   // approximation.
-  std::unordered_map<const Layer*, PlusDarkerBackdrop> plusDarkerBackdrops = {};
+  std::map<std::vector<const Layer*>, PlusDarkerBackdrop> plusDarkerBackdrops = {};
 
   // Set by writeLayer before calling writeRepeater, when the layer div was shifted into
   // negative quadrants to cover every Repeater copy's union bounds. Each copy's transform
@@ -392,7 +394,7 @@ class HTMLWriter {
   // PAGX parent flex container.
   void writeLayer(HTMLBuilder& out, const Layer* layer, float parentAlpha = 1.0f,
                   bool distributeAlpha = false, bool isFlexItem = false,
-                  LayoutMode parentLayout = LayoutMode::None);
+                  LayoutMode parentLayout = LayoutMode::None, float leadingMargin = 0);
 
   // Layers referenced through Layer::mask, collected once per document. Nested siblings of their
   // owner are mask definitions too, so writeLayer consults this set as well.

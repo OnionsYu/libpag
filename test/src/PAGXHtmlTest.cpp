@@ -2334,7 +2334,7 @@ CLI_TEST(PAGXHtmlTest, CompositionLayerWithFilterKeepsDeclaredSize) {
 // Layer styles
 // =============================================================================
 
-CLI_TEST(PAGXHtmlTest, ShadowSpreadWarnings) {
+CLI_TEST(PAGXHtmlTest, DropShadowSpreadAndInnerShadowWarning) {
   for (const auto* spread : {"8", "-8", "0"}) {
     for (const auto* blend : {"normal", "multiply"}) {
       SCOPED_TRACE(std::string(spread) + " " + blend);
@@ -2351,9 +2351,18 @@ CLI_TEST(PAGXHtmlTest, ShadowSpreadWarnings) {
       if (std::string(spread) == "0") {
         EXPECT_TRUE(messages.str().empty());
       } else {
-        EXPECT_EQ(CountOccurrences(messages.str(), "DropShadowStyle spread"), 1u);
+        if (std::string(blend) == "normal") {
+          auto width = std::string(spread) == "8" ? "96px" : "64px";
+          EXPECT_TRUE(html.find(std::string("width:") + width) != std::string::npos ||
+                      html.find(std::string("width: ") + width) != std::string::npos);
+        } else {
+          EXPECT_NE(
+              html.find(std::string(spread) == "8" ? "operator=\"dilate\"" : "operator=\"erode\""),
+              std::string::npos);
+          EXPECT_NE(html.find("radius=\"8\""), std::string::npos);
+        }
         EXPECT_EQ(CountOccurrences(messages.str(), "InnerShadowStyle spread"), 1u);
-        EXPECT_EQ(CountOccurrences(messages.str(), "layer 'panel'"), 2u);
+        EXPECT_EQ(CountOccurrences(messages.str(), "layer 'panel'"), 1u);
       }
     }
   }

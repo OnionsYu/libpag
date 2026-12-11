@@ -1726,7 +1726,9 @@ void HTMLWriter::emitBlendAndIsolation(std::string& style, const Layer* layer) {
   if (layer->blendMode != BlendMode::Normal) {
     bool emittedPlusDarkerFilter = false;
     if (layer->blendMode == BlendMode::PlusDarker) {
-      auto it = _ctx->plusDarkerBackdrops.find(layer);
+      auto occurrence = _ctx->instances;
+      occurrence.push_back(layer);
+      auto it = _ctx->plusDarkerBackdrops.find(occurrence);
       if (it != _ctx->plusDarkerBackdrops.end()) {
         emitPlusDarkerFilterDef(it->second);
         style += ";filter:url(#" + it->second.filterId + ")";
@@ -1777,7 +1779,8 @@ std::string HTMLWriter::emitDropShadowFilterDef(
   for (auto* ds : dropShadows) {
     signature += "|" + CssFloatToString(ds->offsetX) + "," + CssFloatToString(ds->offsetY) + "," +
                  CssFloatToString(ds->blurX) + "," + CssFloatToString(ds->blurY) + "," +
-                 ColorToRGBA(ds->color) + "," + (ds->showBehindLayer ? "1" : "0");
+                 CssFloatToString(ds->spread) + "," + ColorToRGBA(ds->color) + "," +
+                 (ds->showBehindLayer ? "1" : "0");
   }
   std::string fid = lookupFilterId(signature);
   if (fid.empty()) {
@@ -1808,8 +1811,18 @@ std::string HTMLWriter::emitDropShadowFilterDef(
       std::string blurResult = "blur" + suffix;
       std::string offsetResult = "off" + suffix;
       std::string shadowResult = "shadow" + suffix;
+      std::string input = "opaqueAlpha";
+      if (ds->spread != 0) {
+        _defs->openTag("feMorphology");
+        _defs->addAttr("in", input);
+        _defs->addAttr("operator", ds->spread > 0 ? "dilate" : "erode");
+        _defs->addAttr("radius", CssFloatToString(std::abs(ds->spread)));
+        input = "spread" + suffix;
+        _defs->addAttr("result", input);
+        _defs->closeTagSelfClosing();
+      }
       _defs->openTag("feGaussianBlur");
-      _defs->addAttr("in", "opaqueAlpha");
+      _defs->addAttr("in", input);
       _defs->addAttr("stdDeviation",
                      CssFloatToString(ds->blurX) + " " + CssFloatToString(ds->blurY));
       _defs->addAttr("result", blurResult);
@@ -1954,7 +1967,8 @@ std::string HTMLWriter::emitInnerShadowFilterDef(const InnerShadowStyle* is) {
 //==============================================================================
 
 void HTMLWriter::writeLayer(HTMLBuilder& out, const Layer* layer, float parentAlpha,
-                            bool distributeAlpha, bool isFlexItem, LayoutMode parentLayout) {
+                            bool distributeAlpha, bool isFlexItem, LayoutMode parentLayout,
+                            float leadingMargin) {
   RecursionGuard guard(_ctx);
   if (guard.overflowed()) {
     return;
@@ -1965,17 +1979,45 @@ void HTMLWriter::writeLayer(HTMLBuilder& out, const Layer* layer, float parentAl
   // a stale offset to the next sibling layer's writeLayer invocation. The guard restores the
   // caller's offsets at destruction regardless of how writeLayer returns.
   RepeaterOffsetGuard offsetGuard(_ctx);
+  struct CurrentLayer {
+    HTMLWriterContext& ctx;
+    const Layer* previous;
+    HTMLBuilder* previousDefs;
+    ~CurrentLayer() {
+      ctx.activeLayer = previous;
+      ctx.localPaintDefs = previousDefs;
+    }
+  } currentLayer{*_ctx, _ctx->activeLayer, _ctx->localPaintDefs};
+  _ctx->activeLayer = layer;
+  HTMLBuilder localDefs(0, 0);
+  if (_ctx->colorBindings) _ctx->localPaintDefs = &localDefs;
+  std::string margin;
+  if (leadingMargin < 0)
+    margin =
+        std::string(parentLayout == LayoutMode::Horizontal ? ";margin-left:" : ";margin-top:") +
+        d2c::Pixels(leadingMargin);
   auto* structure = _ctx->structure;
+  auto emitLayerId = [&] {
+    if (!layer->id.empty()) {
+      std::string id = layer->id;
+      if (!_ctx->scope.empty()) {
+        id = _ctx->scope + "-" + id;
+        if (!_ctx->instances.empty()) id += "-" + _ctx->nextId("instance");
+      }
+      out.addAttr("id", id);
+    }
+  };
   if (!layer->visible || (structure && structure->omitted(layer))) {
     out.openTag("div");
-    if (structure && isFlexItem) {
+    if (isFlexItem) {
       auto bounds = layer->layoutBounds();
       out.addAttr("aria-hidden", "true");
       out.addAttr("style", "visibility:hidden;pointer-events:none;flex-shrink:0;width:" +
-                               d2c::Pixels(bounds.width) + ";height:" + d2c::Pixels(bounds.height));
+                               d2c::Pixels(bounds.width) + ";height:" + d2c::Pixels(bounds.height) +
+                               margin);
     } else
       out.addAttr("style", "display:none");
-    if (!layer->id.empty()) out.addAttr("id", layer->id);
+    emitLayerId();
     out.closeTagSelfClosing();
     return;
   }
@@ -2341,7 +2383,9 @@ void HTMLWriter::writeLayer(HTMLBuilder& out, const Layer* layer, float parentAl
       boxShadowValue += ", ";
     }
     boxShadowValue += CssFloatToString(ds->offsetX) + "px " + CssFloatToString(ds->offsetY) +
-                      "px " + CssFloatToString(ds->blurX) + "px " + ColorToRGBA(ds->color);
+                      "px " + CssFloatToString(ds->blurX) + "px " +
+                      (ds->spread ? CssFloatToString(ds->spread) + "px " : "") +
+                      ColorToRGBA(ds->color);
   };
 
   for (auto* ls : layer->styles) {
@@ -2349,11 +2393,6 @@ void HTMLWriter::writeLayer(HTMLBuilder& out, const Layer* layer, float parentAl
 
     if (ls->nodeType() == NodeType::DropShadowStyle) {
       auto ds = static_cast<const DropShadowStyle*>(ls);
-      if (ds->spread != 0) {
-        std::cerr
-            << "HTMLExporter: DropShadowStyle spread is not supported and was ignored on layer '"
-            << layer->id << "'.\n";
-      }
       if (hasBlendMode) {
         if (!pendingFilterDropShadows.empty()) {
           std::string filterRef = emitDropShadowFilterDef(pendingFilterDropShadows);
@@ -2416,10 +2455,10 @@ void HTMLWriter::writeLayer(HTMLBuilder& out, const Layer* layer, float parentAl
             pendingFilterDropShadows.clear();
           }
           std::string style =
-              "position:absolute;left:" + CssFloatToString(shape.left + ds->offsetX) +
-              "px;top:" + CssFloatToString(shape.top + ds->offsetY) +
-              "px;width:" + CssFloatToString(shape.width) +
-              "px;height:" + CssFloatToString(shape.height) +
+              "position:absolute;left:" + CssFloatToString(shape.left + ds->offsetX - ds->spread) +
+              "px;top:" + CssFloatToString(shape.top + ds->offsetY - ds->spread) +
+              "px;width:" + CssFloatToString(std::max(0.f, shape.width + 2 * ds->spread)) +
+              "px;height:" + CssFloatToString(std::max(0.f, shape.height + 2 * ds->spread)) +
               "px;background-color:" + ColorToRGBA(ds->color);
           if (!shape.radius.empty()) {
             style += ";border-radius:" + shape.radius;
@@ -2556,10 +2595,11 @@ void HTMLWriter::writeLayer(HTMLBuilder& out, const Layer* layer, float parentAl
     }
   }
 
-  out.openTag(structure ? structure->tag(layer) : "div");
-  if (!layer->id.empty()) {
-    out.addAttr("id", _ctx->scope.empty() ? layer->id : _ctx->scope + "-" + layer->id);
-  }
+  style += margin;
+  const char* tag = structure ? structure->tag(layer) : "div";
+  if (_ctx->report) ++_ctx->report->tags[tag];
+  out.openTag(tag);
+  emitLayerId();
   if (!layer->name.empty()) {
     out.addAttr("data-name", layer->name);
   }
@@ -2617,7 +2657,7 @@ void HTMLWriter::writeLayer(HTMLBuilder& out, const Layer* layer, float parentAl
         shadowStyle += blendStr;
       }
       bool isUniformBlur = FloatNearlyZero(ds->blurX - ds->blurY);
-      if (isUniformBlur && ds->showBehindLayer) {
+      if (isUniformBlur && ds->showBehindLayer && ds->spread == 0) {
         shadowStyle += ";filter:drop-shadow(" + CssFloatToString(ds->offsetX) + "px " +
                        CssFloatToString(ds->offsetY) + "px " + CssFloatToString(ds->blurX) + "px " +
                        ColorToRGBA(ds->color) + ")";
@@ -2633,8 +2673,16 @@ void HTMLWriter::writeLayer(HTMLBuilder& out, const Layer* layer, float parentAl
         _defs->addAttr("width", "200%");
         _defs->addAttr("height", "200%");
         _defs->closeTagStart();
+        if (ds->spread != 0) {
+          _defs->openTag("feMorphology");
+          _defs->addAttr("in", "SourceGraphic");
+          _defs->addAttr("operator", ds->spread > 0 ? "dilate" : "erode");
+          _defs->addAttr("radius", CssFloatToString(std::abs(ds->spread)));
+          _defs->addAttr("result", "spread");
+          _defs->closeTagSelfClosing();
+        }
         _defs->openTag("feGaussianBlur");
-        _defs->addAttr("in", "SourceGraphic");
+        _defs->addAttr("in", ds->spread ? "spread" : "SourceGraphic");
         _defs->addAttr("stdDeviation",
                        CssFloatToString(ds->blurX) + " " + CssFloatToString(ds->blurY));
         _defs->addAttr("result", "blur");
@@ -2890,6 +2938,12 @@ void HTMLWriter::writeLayer(HTMLBuilder& out, const Layer* layer, float parentAl
 
   _ctx->fontHoistSignature = savedFontHoistSig;
 
+  if (localDefs.size()) {
+    out.addRawContent(
+        "<svg aria-hidden=\"true\" "
+        "style=\"position:absolute;width:0;height:0;overflow:hidden\"><defs>" +
+        localDefs.release() + "</defs></svg>\n");
+  }
   out.closeTag();
 }
 
@@ -2919,7 +2973,13 @@ void HTMLWriter::writeLayerInner(HTMLBuilder& out, const Layer* layer, float con
   // overwritten by recursive writeLayer calls inside nested Group/Composition processing.
   // savedChildLayerOffset* was set by the parent writeLayer immediately after computing the
   // Repeater union-bounds shift; for layers without a Repeater it is (0,0).
-  for (auto* child : layer->children) {
+  bool previousFlowItem = false;
+  const bool spaceArrangement = layer->arrangement == Arrangement::SpaceBetween ||
+                                layer->arrangement == Arrangement::SpaceAround ||
+                                layer->arrangement == Arrangement::SpaceEvenly;
+  for (size_t index = 0; index < layer->children.size(); ++index) {
+    auto* child = layer->children[index];
+    if (_ctx->structure) _ctx->structure->beginChild(out, layer, index);
     // The mask layer is authored as an invisible child of the layer it masks (the PAGX / HTML
     // importer attaches the rebuilt mask this way). It defines the clip shape, not visible content:
     // its geometry is already emitted into the CSS mask / <clipPath> def (see writeClipDef /
@@ -2928,12 +2988,16 @@ void HTMLWriter::writeLayerInner(HTMLBuilder& out, const Layer* layer, float con
     // content as an opaque patch. The node stays in `children` because the clip-def writer
     // (writeClipContent) and the tgfx bake path both still need it.
     if (child == layer->mask || maskReferenceLayers.count(child) != 0) {
+      if (_ctx->structure) _ctx->structure->endChild(out, layer, index);
       continue;
     }
     bool childIsFlexItem = isFlexContainer && child->includeInLayout;
     _ctx->childLayerOffsetX = childOffX;
     _ctx->childLayerOffsetY = childOffY;
-    writeLayer(out, child, contentAlpha, childDistribute, childIsFlexItem, layer->layout);
+    float margin = previousFlowItem && childIsFlexItem && !spaceArrangement ? layer->gap : 0;
+    writeLayer(out, child, contentAlpha, childDistribute, childIsFlexItem, layer->layout, margin);
+    previousFlowItem |= childIsFlexItem;
+    if (_ctx->structure) _ctx->structure->endChild(out, layer, index);
   }
   _ctx->savedChildLayerOffsetX = 0;
   _ctx->savedChildLayerOffsetY = 0;

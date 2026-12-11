@@ -80,8 +80,5 @@ class Emitter {
   std::string stylesheet(const Style& root, const std::string& selector, float width) const;
   std::string headLinks() const;
 };
-std::string URLSegment(const std::string& value);
-std::string StableId(std::string_view value);
-bool Publish(const std::filesystem::path& path, std::string_view content, std::string* error);
 }  // namespace d2c
 }  // namespace pagx

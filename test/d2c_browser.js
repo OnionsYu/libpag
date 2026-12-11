@@ -414,12 +414,197 @@ async function responsive(browser, args) {
   console.log('Passed themed paints, invisible flex items, local flow hit testing, fragment isolation, text box sizing, editable line breaks and 24 viewport/fit checks.');
 }
 
+// Exercises the shared paint writer with independently selected design features. An optional
+// corpus directory adds the real artboard edit to the self-contained fragment and fit fixtures.
+async function integrated(browser, [cli, fragmentPair, out, corpusDir]) {
+  assert(out, 'integrated PAGX_CLI FRAGMENT_PAIR OUTPUT_DIR [PAGXTEST_DIRECTORY]');
+  fs.mkdirSync(out, { recursive: true });
+  const pair = await openPage(browser, fragmentPair, 900);
+  try {
+    const result = await pair.evaluate(() => {
+      const roots = Array.from(document.querySelectorAll('[data-pagx-scope]'));
+      const uses = roots.map(root => root.querySelector('use'));
+      roots[0].style.setProperty('--brand', '#abcdef');
+      return {
+        widths: roots.map(r => r.querySelector('[data-pagx-version]').getBoundingClientRect().width),
+        colors: uses.map(u => getComputedStyle(u).fill),
+        ids: Array.from(document.querySelectorAll('[id]'), e => e.id),
+        local: uses.every((u, i) => roots[i].contains(document.getElementById(u.getAttribute('href').slice(1)))),
+        templates: roots.map(r => r.querySelectorAll('template[data-comp]').length),
+        hostFont: getComputedStyle(document.body).fontSize,
+      };
+    });
+    assert.deepEqual(result.widths.map(Math.round), [240, 375]);
+    assert.deepEqual(result.colors, ['rgb(171, 205, 239)', 'rgb(18, 52, 86)']);
+    assert.deepEqual(result.templates, [1, 1]);
+    assert.equal(new Set(result.ids).size, result.ids.length);
+    assert(result.local);
+    assert.equal(result.hostFont, '19px');
+  } finally { await pair.close(); }
+  for (const design of [750, 751]) {
+    const input = path.join(out, 'fit-' + design + '.pagx');
+    fs.writeFileSync(input, '<pagx width="' + design + '" height="90"><Layer><Text text="Fit"/></Layer></pagx>');
+    for (const fit of ['auto', 'rem', 'vw', 'scale', 'zoom', 'none']) {
+      const output = path.join(out, 'fit-' + design + '-' + fit + '.html');
+      const report = execFileSync(cli, ['export', '--input', input, '--output', output, '--html-fit', fit, '--html-report'], {encoding:'utf8'});
+      const expected = fit === 'auto' ? (design <= 750 ? 'rem' : 'scale') : fit;
+      assert(report.includes('fit=' + expected));
+      const page = await openPage(browser, output, 375);
+      try {
+        const width = await page.$eval('[data-pagx-version]', e => e.getBoundingClientRect().width);
+        assert(Math.abs(width - (fit === 'none' ? design : 375)) <= 0.5, design + '/' + fit + ' width ' + width);
+      } finally { await page.close(); }
+    }
+  }
+  const labels = path.join(out, 'labels.pagx');
+  const labelsHTML = path.join(out, 'labels.html');
+  fs.writeFileSync(labels, '<pagx width="220" height="60"><Layer width="220" height="60">' +
+    '<Layer id="first-label" x="12" y="10" width="60" height="20"><Text text="One"/><Fill color="#222222"/></Layer>' +
+    '<Layer id="next-label" x="92" y="15" width="50" height="20"><Text text="Two"/><Fill color="#222222"/></Layer>' +
+    '</Layer></pagx>');
+  execFileSync(cli, ['export', '--input', labels, '--output', labelsHTML, '--html-layout', 'infer',
+    '--html-semantics', '--html-text', 'editable']);
+  const labelPage = await openPage(browser, labelsHTML, 220);
+  try {
+    const origins = await labelPage.$$eval('p[data-pagx-editable]', items => items.map(e => {
+      const rect = e.getBoundingClientRect();
+      return [rect.left, rect.top];
+    }));
+    assert.deepEqual(origins, [[12, 10], [92, 15]]);
+  } finally { await labelPage.close(); }
+  if (corpusDir) {
+    const input = path.join(corpusDir, '行业-零售.pagx');
+    const output = path.join(out, 'retail.html');
+    execFileSync(cli, ['export','--input',input,'--output',output,'--html-frame-index','1','--html-fit','none',
+      '--html-layout','infer','--html-text','editable','--html-semantics','--html-source-map']);
+    const page = await openPage(browser, output, 1920);
+    try {
+      const sizes = await page.evaluate(async () => {
+        const text = document.querySelector('p[data-node-id="301:4546"]');
+        const next = document.querySelector('[data-node-id="301:4572"]');
+        const original = text.textContent;
+        if (!original.startsWith('冲破纸质流转') || document.querySelector('.ph')) throw Error('missing real content');
+        const measure = () => [text.offsetHeight, next.getBoundingClientRect().top];
+        const settle = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const before = measure();
+        text.textContent = original.repeat(3);
+        await settle();
+        const after = measure();
+        text.textContent = original;
+        await settle();
+        return [before, after, measure()];
+      });
+      assert.deepEqual(sizes[0], sizes[2]);
+      assert(sizes[1][0] - sizes[0][0] > 0);
+      assert.equal(sizes[1][0] - sizes[0][0], sizes[1][1] - sizes[0][1]);
+      console.log('Retail paragraph and downstream heading', sizes);
+    } finally { await page.close(); }
+    const form = path.join(out, 'form.html');
+    execFileSync(cli, ['export', '--input', path.join(corpusDir, '1111.pagx'), '--output', form,
+      '--html-frame-index', '1', '--html-controls']);
+    const formPage = await openPage(browser, form, 1920);
+    try {
+      const fields = await formPage.$$eval('input', inputs => inputs.map(input =>
+        [input.type, input.placeholder, input.getAttribute('aria-label')]));
+      assert.deepEqual(fields.map(field => field[0]), ['text', 'email', 'text']);
+      assert(fields.every(([, hint, label]) => hint && hint === label));
+    } finally { await formPage.close(); }
+  }
+  console.log('Passed shared writer fragment isolation, themed symbols, templates and 12 viewport configurations.');
+}
+
+// Export the first artboard of each input through the public CLI. Capture the full design
+// rectangle rather than the original document canvas, which can be mostly empty.
+async function fidelityCorpus(browser, [cli, inputs, out]) {
+  assert(cli && inputs && out, 'fidelity CLI PAGX_DIRECTORY OUTPUT_DIRECTORY');
+  const files = fs.readdirSync(inputs).filter(name => name.endsWith('.pagx')).sort();
+  assert(files.length > 0, 'no PAGX inputs');
+  const modes = {
+    source: [],
+    mapped: ['--html-source-map'],
+    editable: ['--html-layout', 'infer', '--html-text', 'editable', '--html-semantics', '--html-source-map'],
+  };
+  for (const mode of Object.keys(modes)) fs.mkdirSync(path.join(out, mode), { recursive: true });
+  const counts = [];
+  const viewer = await browser.newPage();
+  try {
+    for (const file of files) {
+      const stem = path.basename(file, '.pagx');
+      const stats = { file, editable: 0, layouts: 0, placeholders: 0 };
+      const snapshots = {};
+      for (const [mode, flags] of Object.entries(modes)) {
+        const base = path.join(out, mode, stem);
+        const log = execFileSync(cli, ['export', '--input', path.join(inputs, file), '--output', base + '.html',
+          '--html-frame-index', '1', '--html-fit', 'none', '--html-report', ...flags], {encoding: 'utf8'});
+        fs.writeFileSync(base + '.log', log);
+        const size = / width=([\d.]+) height=([\d.]+)/.exec(log);
+        assert(size, 'missing frame dimensions for ' + file);
+        const width = Math.ceil(Number(size[1])), height = Math.ceil(Number(size[2]));
+        const page = await openPage(browser, base + '.html', width);
+        try {
+          await page.setViewport({width, height, deviceScaleFactor: 1});
+          await page.evaluate(async () => {
+            await Promise.all(Array.from(document.fonts, face => face.load()));
+            await document.fonts.ready;
+            await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+          });
+          if (mode === 'editable') {
+            Object.assign(stats, await page.evaluate(() => ({
+              editable: document.querySelectorAll('[data-pagx-editable]').length,
+              layouts: document.querySelectorAll('[data-pagx-layout]').length,
+              placeholders: document.querySelectorAll('.ph').length,
+            })));
+            assert.equal(stats.placeholders, 0, file + ' render mode created an asset slot');
+          }
+          const png = await page.screenshot({path: base + '.png', omitBackground: true});
+          snapshots[mode] = Buffer.from(png).toString('base64');
+        } finally { await page.close(); }
+      }
+      const differences = await viewer.evaluate(async data => {
+        const contexts = [];
+        let width, height;
+        for (const name of ['source', 'mapped', 'editable']) {
+          const img = new Image();
+          img.src = 'data:image/png;base64,' + data[name];
+          await img.decode();
+          width = img.naturalWidth;
+          height = img.naturalHeight;
+          const canvas = new OffscreenCanvas(width, height);
+          const ctx = canvas.getContext('2d', {willReadFrequently: true});
+          ctx.fillStyle = 'white';
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0);
+          contexts.push(ctx);
+        }
+        const changes = [0, 0];
+        for (let y = 0; y < height; y += 128) {
+          const rows = contexts.map(c => c.getImageData(0, y, width, Math.min(128, height - y)).data);
+          for (let i = 0; i < rows[0].length; i += 4) {
+            for (let k = 1; k < rows.length; k++) {
+              for (let ch = 0; ch < 3; ch++) {
+                if (Math.abs(rows[0][i + ch] - rows[k][i + ch]) > 16) { ++changes[k - 1]; break; }
+              }
+            }
+          }
+        }
+        return {width, height, mappedPixelsOver16: changes[0], editablePixelsOver16: changes[1]};
+      }, snapshots);
+      Object.assign(stats, differences);
+      counts.push(stats);
+      console.log(stats.file, stats);
+    }
+  } finally { await viewer.close(); }
+  fs.writeFileSync(path.join(out, 'summary.json'), JSON.stringify(counts, null, 2) + '\n');
+}
+
 async function main() {
   const [mode, ...args] = process.argv.slice(2);
-  assert(mode === 'compare' || mode === 'responsive', 'expected compare or responsive');
+  assert(['compare', 'responsive', 'integrated', 'fidelity'].includes(mode), 'expected compare, responsive, integrated or fidelity');
   const browser = await puppeteer.launch({ headless: true, args: ['--no-sandbox', '--hide-scrollbars'] });
   try {
     if (mode === 'compare') await corpus(browser, args);
+    else if (mode === 'fidelity') await fidelityCorpus(browser, args);
+    else if (mode === 'integrated') await integrated(browser, args);
     else await responsive(browser, args);
   } finally {
     await browser.close();

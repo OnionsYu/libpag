@@ -28,7 +28,6 @@
 #include "pagx/html/HTMLResourceLocator.h"
 #include "pagx/html/HTMLWriter.h"
 #include "pagx/html/d2c/D2CColorBinding.h"
-#include "pagx/html/d2c/D2CEmitter.h"
 #if defined(PAG_BUILD_HTML) || defined(PAG_BUILD_PPT)
 #include "pagx/utils/MemZipWriter.h"
 #endif
@@ -91,13 +90,17 @@ bool HTMLWriterContext::writeResource(const std::string& relativePath, const voi
   std::error_code ec;
   std::filesystem::create_directories(dir, ec);
   if (ec) {
-    if (errorMsg) {
-      *errorMsg = "failed to create directory: " + dir;
-    }
+    if (resourceError.empty()) resourceError = "failed to create directory: " + dir;
+    if (errorMsg) *errorMsg = resourceError;
     return false;
   }
-  return d2c::Publish(std::filesystem::path(dir) / name,
-                      std::string_view(static_cast<const char*>(bytes), size), errorMsg);
+  std::string error;
+  if (Publish(std::filesystem::path(dir) / name,
+              std::string_view(static_cast<const char*>(bytes), size), &error))
+    return true;
+  if (resourceError.empty()) resourceError = error;
+  if (errorMsg) *errorMsg = error;
+  return false;
 }
 
 //==============================================================================
@@ -289,8 +292,9 @@ std::string HTMLWriterContext::writeImageAsset(const Image* image, const uint8_t
   if (cached != externalImageAssets.end()) return staticImgUrlPrefix + cached->second;
   auto mime = DetectImageMime(bytes, size);
   if (!mime) return {};
-  auto stem = zipWriter ? nextId("img") :
-      "img-" + d2c::StableId(std::string_view(reinterpret_cast<const char*>(bytes), size));
+  auto stem = zipWriter
+                  ? nextId("img")
+                  : "img-" + StableId(std::string_view(reinterpret_cast<const char*>(bytes), size));
   auto name = stem + "." + ImageMimeToExtension(mime);
   if (!writeResource(name, bytes, size, &resourceError)) {
     if (error) *error = resourceError;
@@ -303,8 +307,13 @@ std::string HTMLWriterContext::writeImageAsset(const Image* image, const uint8_t
 std::string GetImageSrc(const Image* image, HTMLWriterContext* ctx) {
   if (!image) return {};
   if (!image->data && image->filePath.rfind("hash:", 0) == 0) {
-    if (ctx && ctx->report && ctx->missingImages.insert(image->filePath).second)
-      ctx->report->diagnostics.push_back("missing image: " + image->filePath);
+    if (ctx && ctx->report) {
+      auto key = image->filePath;
+      for (auto* instance : ctx->instances) key += " / " + instance->id;
+      if (ctx->activeLayer) key += " / " + ctx->activeLayer->id;
+      if (ctx->missingImages.insert(key).second)
+        ctx->report->diagnostics.push_back("missing image: " + key);
+    }
     return {};
   }
   if (ctx && (ctx->zipWriter || (ctx->resources && ctx->resources->supplied(image)))) {

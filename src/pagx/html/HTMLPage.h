@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include <set>
 #include "pagx/HTMLExporter.h"
 #include "pagx/html/d2c/D2CNode.h"
 
@@ -34,7 +35,8 @@ struct HTMLPageContent {
   std::string scopeAttribute;
 };
 
-std::string FinishHTMLPage(const HTMLPageContent& page, HTMLOutputMode mode);
+std::string FontLinks(const HTMLD2COptions& options,
+                      const std::map<std::string, std::set<int>>& weights);
 
 std::string BuildHTML(PAGXDocument& doc, const d2c::Frame& frame, HTMLOutputMode mode,
                       const HTMLExportRequest& options, HTMLWriterContext& context,

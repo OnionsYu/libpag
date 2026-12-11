@@ -57,7 +57,8 @@ class HTMLStyleExtractor {
    * malformed input is best-effort: the extractor will not crash but the
    * output is not guaranteed to be semantically identical.
    */
-  static std::string Extract(const std::string& html, const std::string& scope = {});
+  static std::string Extract(const std::string& html, const std::string& scope = {},
+                             size_t* classCount = nullptr);
 };
 
 }  // namespace pagx

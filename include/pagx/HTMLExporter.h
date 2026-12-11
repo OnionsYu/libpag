@@ -39,10 +39,8 @@ enum class HTMLOutputMode {
 /**
  * Export options for HTMLExporter.
  *
- * ABI stability: this struct is part of the public API. New optional fields must be appended at
- * the end with sensible defaults so that callers compiled against an older header continue to
- * link and behave correctly. Reordering, removing, or changing the type of an existing field is
- * a breaking change.
+ * Existing clients pass this struct by reference. Keep its layout stable and expose additional
+ * HTML features through HTMLExportRequest.
  */
 struct HTMLExportOptions {
   /**
