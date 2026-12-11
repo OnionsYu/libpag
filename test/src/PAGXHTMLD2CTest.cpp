@@ -516,6 +516,39 @@ CLI_TEST(PAGXHTMLD2CTest, EditableRoundTripReadsCurrentUnicodeOnce) {
   EXPECT_EQ(texts, (std::vector<std::string>{"新文字"}));
 }
 
+CLI_TEST(PAGXHTMLD2CTest, EditableInputsRestoreVisibleTextAndEmptyLayer) {
+  const auto html = R"(<html><body style="width:300px;height:120px">
+    <input id="name" data-pagx-editable="100" placeholder="姓名 &amp; 地址"/>
+    <input id="email" data-pagx-editable="100" type="EMAIL" value="new@example.org"
+      placeholder="Email" data-pagx-text="old" data-pagx-font-family="Demo"/>
+    <input id="cleared" data-pagx-editable="100" type="text" value="" placeholder="Hint"/>
+    <input id="empty" data-pagx-editable="100" type="text" aria-label="Label"
+      data-pagx-text="stale" style="position:absolute;left:12px;top:8px;width:100px;height:20px"/>
+    </body></html>)";
+  auto imported = pagx::HTMLImporter::ParseString(html);
+  ASSERT_TRUE(imported);
+  auto doc = pagx::PAGXImporter::FromXML(pagx::PAGXExporter::ToXML(*imported));
+  ASSERT_TRUE(doc);
+  const std::map<std::string, std::string> expected = {
+      {"name", "姓名 & 地址"}, {"email", "new@example.org"}, {"cleared", "Hint"}};
+  for (const auto& [id, value] : expected) {
+    auto* layer = doc->findNode<pagx::Layer>(id);
+    ASSERT_NE(layer, nullptr) << id;
+    ASSERT_EQ(layer->contents.size(), 2u);
+    ASSERT_EQ(layer->contents.front()->nodeType(), pagx::NodeType::Text);
+    const auto* text = static_cast<const pagx::Text*>(layer->contents.front());
+    EXPECT_EQ(text->text, value);
+    if (id == "email") EXPECT_EQ(text->fontFamily, "Demo");
+  }
+  auto* empty = doc->findNode<pagx::Layer>("empty");
+  ASSERT_NE(empty, nullptr);
+  EXPECT_TRUE(empty->contents.empty());
+  EXPECT_EQ(empty->width, 100);
+  EXPECT_EQ(empty->height, 20);
+  EXPECT_EQ(empty->left, 12);
+  EXPECT_EQ(empty->top, 8);
+}
+
 CLI_TEST(PAGXHTMLD2CTest, ExplicitLayoutKeepsHiddenChildrenAndNegativeGap) {
   auto doc = pagx::PAGXImporter::FromXML(R"(<pagx width="100" height="30">
     <Layer layout="horizontal" gap="-4" width="100" height="30">

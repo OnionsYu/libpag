@@ -183,20 +183,16 @@ Layer* HTMLTextFragmentBuilder::buildPAGXTextHost(const std::shared_ptr<DOMNode>
                                                   const std::vector<TextFragment>& fragments,
                                                   const HTMLBoxAttributes& box,
                                                   const HTMLInheritedStyle& inherited) {
-  if (fragments.empty() || fragments.front().text.empty()) {
-    return nullptr;
-  }
   Layer* textHost = nullptr;
-  // hasBgVisuals / shrink are always false: WOFF2 spans and their containers carry only
-  // positioning and font CSS, never backgrounds or authored sizes.
   Layer* wrapper = buildTextHostLayers(element, box, /*hasBgVisuals=*/false,
                                        /*shrinkWidth=*/false, /*shrinkHeight=*/false, textHost);
-  // Force the bare <Text>+<Fill> path. The WOFF2 span's `line-height:1` is a visual-layer
-  // implementation detail of the glyph positioning; letting it drive needsTextBox would wrap
-  // every restored text in a TextBox the original PAGX never had.
-  populateTextHostContents(textHost->contents, fragments, inherited, box,
-                           /*needsTextBox=*/false, /*isVertical=*/false, /*hasNoWrap=*/false,
-                           _layerBuilder.paintTargets(wrapper).text);
+  // Empty editable controls still own a box and an ID. Nonempty runs restore the source Text;
+  // the visual glyph spans' line-height does not imply a PAGX TextBox.
+  if (!fragments.empty() && !fragments.front().text.empty()) {
+    populateTextHostContents(textHost->contents, fragments, inherited, box,
+                             /*needsTextBox=*/false, /*isVertical=*/false, /*hasNoWrap=*/false,
+                             _layerBuilder.paintTargets(wrapper).text);
+  }
   _idAllocator.assign(wrapper, element);
   return wrapper;
 }
@@ -231,6 +227,12 @@ Layer* HTMLTextFragmentBuilder::convertPAGXTextHost(const std::shared_ptr<DOMNod
   TextFragment frag = makeFragment(runStyle);
   applyPagxTextMetadata(frag, element.get());
   if (element->findAttribute("data-pagx-editable")) {
+    if (IsEditableTextInput(*element)) {
+      const auto* value = element->findAttribute("value");
+      if (!value || value->empty()) value = element->findAttribute("placeholder");
+      frag.text = value ? *value : "";
+      return buildPAGXTextHost(element, {std::move(frag)}, containerBox, containerStyle);
+    }
     // The rendered Unicode is authoritative, including edits made after export.
     frag.text.clear();
     std::vector<const DOMNode*> pending;

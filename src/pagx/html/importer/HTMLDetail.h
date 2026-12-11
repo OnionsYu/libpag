@@ -125,6 +125,7 @@ FontFamilyToken ClassifyFontFamilyToken(const std::string& name);
 bool IsContainerTag(const std::string& tag);
 
 bool IsTextLeafTag(const std::string& tag);
+bool IsEditableTextInput(const DOMNode& node);
 
 bool IsInlineRunTag(const std::string& tag);
 

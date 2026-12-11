@@ -44,6 +44,13 @@ bool IsInlineRunTag(const std::string& tag) {
   return tag == "span" || tag == "a" || tag == "br";
 }
 
+bool IsEditableTextInput(const DOMNode& node) {
+  if (node.name != "input" || !node.findAttribute("data-pagx-editable")) return false;
+  const auto* type = node.findAttribute("type");
+  const auto inputType = type ? ToLower(*type) : "";
+  return inputType.empty() || inputType == "text" || inputType == "email";
+}
+
 bool IsInlineLeafChildName(const std::string& name) {
   return IsInlineRunTag(name);
 }
