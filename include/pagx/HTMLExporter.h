@@ -79,6 +79,7 @@ struct HTMLExportRequest : HTMLD2COptions {
   HTMLExportOptions rendering = {};
   HTMLGraphicsMode graphics = HTMLGraphicsMode::Render;
   bool artboards = false;
+  bool sourceMap = false;
 
   HTMLExportRequest() {
     fit = HTMLD2CFit::None;

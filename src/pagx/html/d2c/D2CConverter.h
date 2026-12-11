@@ -80,6 +80,7 @@ class Converter {
   Converter(const PAGXDocument& document, const HTMLD2COptions& options);
   std::vector<Frame> frames(std::string* error);
   D2CNode buildPage(const Frame& frame, HTMLD2CFrameReport& report);
+  Frame drawingFrame(const Frame& frame) const;
   Rect localBounds(const Layer* layer);
   Rect parentBounds(const Layer* layer, bool maskAware = false);
   const Expanded& expand(const Layer* layer);

@@ -51,6 +51,10 @@
 namespace pagx {
 
 class Group;
+namespace d2c {
+class SourceMap;
+}
+class HTMLResourceLocator;
 class MemZipWriter;
 class HTMLWriterContext;
 bool PrepareHTMLDocument(PAGXDocument& document);
@@ -171,6 +175,9 @@ void SampleArcLengthLUT(const ArcLengthLUT& lut, float arcLength, Point* outPos,
 
 class HTMLWriterContext {
  public:
+  d2c::SourceMap* sources = nullptr;
+  std::vector<const Layer*> instances = {};
+  HTMLResourceLocator* resources = nullptr;
   const Layer* pageRoot = nullptr;
   Point pageOrigin = {};
   float docWidth = 0;
@@ -213,6 +220,9 @@ class HTMLWriterContext {
   bool writeResource(const std::string& relativePath, const void* bytes, size_t size,
                      std::string* errorMsg);
 
+  std::string writeImageAsset(const Image* image, const uint8_t* bytes, size_t size,
+                              std::string* error);
+  std::string resourceError = {};
   float rasterScale = 2.0f;
 
   // Cache: source absolute file path → assigned filename inside staticImgDir. Used by

@@ -29,6 +29,7 @@ class Converter;
 class SourceMap {
  public:
   SourceMap(const Layer* frame, const std::vector<Layer*>& roots, const Converter& converter);
+  std::string references(const Layer* layer, const std::vector<const Layer*>& instances);
   std::string attributes(const D2CNode& node, bool placeholder = false);
   const std::string& html() const {
     return records;

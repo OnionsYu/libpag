@@ -357,6 +357,57 @@ CLI_TEST(PAGXHTMLD2CTest, MissingHashAndEmbeddedZipResource) {
   EXPECT_EQ(report.frames.front().placeholders, 0u);
 }
 
+CLI_TEST(PAGXHTMLD2CTest, RenderUsesExactHashVariantAndRestoresSource) {
+  namespace fs = std::filesystem;
+  auto doc = pagx::PAGXImporter::FromXML(R"(<pagx width="40" height="20"><Resources>
+    <Image id="base" source="hash:ab1234"/><Image id="variant" source="hash:ab1234#cc=Blue"/>
+    <Image id="missing" source="hash:ab1234#cc=Other"/></Resources>
+    <Layer><Rectangle size="12,12"/><Fill><ImagePattern image="@base"/></Fill></Layer>
+    <Layer x="12"><Rectangle size="12,12"/><Fill><ImagePattern image="@variant"/></Fill></Layer>
+    <Layer x="24"><Rectangle size="12,12"/><Fill><ImagePattern image="@missing"/></Fill></Layer></pagx>)");
+  ASSERT_TRUE(doc);
+  auto dir = fs::path(ProjectPath::Absolute("test/out/HTMLHashVariants"));
+  fs::create_directories(dir);
+  auto bytes = MakeTestPNGImage(doc.get())->data;
+  for (auto* filename : {"AB1234.png", "Ab1234#cc=Blue.png"}) {
+    std::ofstream image(dir / filename, std::ios::binary);
+    image.write(reinterpret_cast<const char*>(bytes->bytes()), bytes->size());
+  }
+  pagx::HTMLExportRequest options;
+  options.assetsDirectory = dir.string();
+  std::string error;
+  auto zip = pagx::HTMLExporter::ToData(*doc, options, nullptr, &error);
+  ASSERT_TRUE(zip) << error;
+  std::unordered_map<std::string, std::string> entries;
+  ASSERT_TRUE(ExtractZipEntries(zip.get(), &entries, &error));
+  size_t assets = 0;
+  for (const auto& [name, data] : entries) {
+    if (name == "index.html") continue;
+    EXPECT_EQ(data.size(), bytes->size());
+    EXPECT_NE(entries.at("index.html").find(name), std::string::npos);
+    ++assets;
+  }
+  EXPECT_EQ(assets, 2u);
+  auto* variant = doc->findNode<pagx::Image>("variant");
+  EXPECT_EQ(variant->filePath, "hash:ab1234#cc=Blue");
+  EXPECT_FALSE(variant->data);
+  EXPECT_TRUE(doc->isLayoutApplied());
+}
+
+CLI_TEST(PAGXHTMLD2CTest, RenderSourceMapIdentifiesCompositionOccurrences) {
+  auto doc = pagx::PAGXImporter::FromXML(R"(<pagx width="100" height="20"><Resources>
+    <Composition id="shared"><Layer id="text"><Text text="a"/><Fill color="#123456"/></Layer></Composition>
+    </Resources><Layer id="first" composition="@shared"/><Layer id="second" x="30" composition="@shared"/></pagx>)");
+  ASSERT_TRUE(doc);
+  pagx::HTMLExportRequest options;
+  options.sourceMap = true;
+  auto html = pagx::HTMLExporter::ToHTML(*doc, ProjectPath::Absolute("test/out/HTMLSource"),
+      pagx::HTMLOutputMode::Fragment, options, nullptr, nullptr);
+  ASSERT_NE(html.find("<template data-pagx-source-map>"), std::string::npos);
+  EXPECT_NE(html.find("data-pagx-instance-path=\"1\""), std::string::npos);
+  EXPECT_NE(html.find("data-pagx-instance-path=\"2\""), std::string::npos);
+}
+
 CLI_TEST(PAGXHTMLD2CTest, LocalAssetAndFailedPublication) {
   namespace fs = std::filesystem;
   auto doc = pagx::PAGXImporter::FromXML(

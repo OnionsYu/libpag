@@ -29,19 +29,15 @@ class HTMLWriterContext;
 namespace d2c {
 class Assets {
  public:
-  Assets(HTMLWriterContext& context, const HTMLD2COptions& options)
-      : context(context), options(options) {
+  explicit Assets(HTMLWriterContext& context) : context(context) {
   }
   std::string resolve(const Image* image);
   std::string error = {};
 
  private:
   HTMLWriterContext& context;
-  const HTMLD2COptions& options;
   std::map<const Image*, std::string> images = {};
   std::map<std::string, std::string> paths = {};
-  std::optional<std::map<std::string, std::filesystem::path>> hashes = {};
-  std::filesystem::path pathFor(const std::string& source);
 };
 
 class Emitter {

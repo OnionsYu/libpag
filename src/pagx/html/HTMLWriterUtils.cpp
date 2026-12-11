@@ -26,6 +26,8 @@
 #include "base/utils/MathUtil.h"
 #include "pagx/TextLayout.h"
 #include "pagx/html/HTMLWriter.h"
+#include "pagx/html/HTMLResourceLocator.h"
+#include "pagx/html/d2c/D2CEmitter.h"
 #if defined(PAG_BUILD_HTML) || defined(PAG_BUILD_PPT)
 #include "pagx/utils/MemZipWriter.h"
 #endif
@@ -93,21 +95,8 @@ bool HTMLWriterContext::writeResource(const std::string& relativePath, const voi
     }
     return false;
   }
-  std::ofstream f(dir + "/" + name, std::ios::binary);
-  if (!f.is_open()) {
-    if (errorMsg) {
-      *errorMsg = "failed to open output file: " + dir + "/" + name;
-    }
-    return false;
-  }
-  f.write(reinterpret_cast<const char*>(bytes), static_cast<std::streamsize>(size));
-  if (!f.good()) {
-    if (errorMsg) {
-      *errorMsg = "write error after opening file: " + dir + "/" + name;
-    }
-    return false;
-  }
-  return true;
+  return d2c::Publish(std::filesystem::path(dir) / name,
+                      std::string_view(static_cast<const char*>(bytes), size), errorMsg);
 }
 
 //==============================================================================
@@ -284,25 +273,30 @@ std::shared_ptr<tgfx::Data> GetImageBytes(const Image* image) {
 
 }  // namespace
 
+std::string HTMLWriterContext::writeImageAsset(const Image* image, const uint8_t* bytes, size_t size,
+                                              std::string* error) {
+  auto cached = externalImageAssets.find(image);
+  if (cached != externalImageAssets.end()) return staticImgUrlPrefix + cached->second;
+  auto mime = DetectImageMime(bytes, size);
+  if (!mime) return {};
+  auto stem = zipWriter ? nextId("img") :
+      "img-" + d2c::StableId(std::string_view(reinterpret_cast<const char*>(bytes), size));
+  auto name = stem + "." + ImageMimeToExtension(mime);
+  if (!writeResource(name, bytes, size, &resourceError)) {
+    if (error) *error = resourceError;
+    return {};
+  }
+  externalImageAssets.emplace(image, name);
+  return staticImgUrlPrefix + name;
+}
+
 std::string GetImageSrc(const Image* image, HTMLWriterContext* ctx) {
-  if (ctx != nullptr && ctx->zipWriter != nullptr) {
+  if (!image) return {};
+  if (ctx && (ctx->zipWriter || (ctx->resources && ctx->resources->supplied(image)))) {
     auto cached = ctx->externalImageAssets.find(image);
-    if (cached != ctx->externalImageAssets.end()) {
-      return ctx->staticImgUrlPrefix + cached->second;
-    }
+    if (cached != ctx->externalImageAssets.end()) return ctx->staticImgUrlPrefix + cached->second;
     auto bytes = GetImageBytes(image);
-    if (bytes && bytes->size() > 0) {
-      auto mime = DetectImageMime(bytes->bytes(), bytes->size());
-      if (mime != nullptr) {
-        std::string filename = ctx->nextId("img") + "." + ImageMimeToExtension(mime);
-        std::string error;
-        if (ctx->writeResource(filename, bytes->bytes(), bytes->size(), &error)) {
-          ctx->externalImageAssets[image] = filename;
-          return ctx->staticImgUrlPrefix + filename;
-        }
-      }
-    }
-    return {};  // No bytes readable or unrecognized format → empty src degrade
+    return bytes ? ctx->writeImageAsset(image, bytes->bytes(), bytes->size(), nullptr) : std::string{};
   }
   if (image->data) {
     auto mime = DetectImageMime(image->data->bytes(), image->data->size());

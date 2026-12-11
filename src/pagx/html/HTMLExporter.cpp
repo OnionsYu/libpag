@@ -23,6 +23,7 @@
 #include "pagx/html/HTMLBuilder.h"
 #include "pagx/html/HTMLStyleExtractor.h"
 #include "pagx/html/HTMLWriter.h"
+#include "pagx/html/d2c/D2CSourceMap.h"
 #include "pagx/nodes/Font.h"
 #include "pagx/utils/ExporterUtils.h"
 #include "pagx/utils/StringParser.h"
@@ -299,6 +300,7 @@ std::string BuildHTML(PAGXDocument& doc, const d2c::Frame& frame, HTMLOutputMode
   }
 
   html.addRawContent(body.release());
+  if (ctx.sources) html.addRawContent(ctx.sources->html());
 
   html.closeTag();  // </div>
 

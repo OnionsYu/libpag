@@ -54,6 +54,7 @@ struct ExportOptions {
   bool htmlReport = false;
   bool htmlOptionsUsed = false;
   bool htmlArtboards = false;
+  bool htmlSourceMap = false;
   std::string firstD2COption = {};
   int svgIndent = 2;
   bool svgNoXmlDeclaration = false;
@@ -112,6 +113,7 @@ constexpr const char* kSVGUsage = R"(SVG options:
 
 constexpr const char* kHTMLUsage = R"(HTML options:
   --html-profile <profile>    fidelity (default) or d2c (editable responsive HTML)
+  --html-source-map           Include design definitions and per-instance references
   --html-artboards             Export one HTML document per discovered artboard
   --html-frame <name>         Select matching design frames by exact name
   --html-frame-index <n>      Select one frame by its one-based scene index
@@ -301,10 +303,11 @@ static bool ParseHTMLOption(int argc, char* argv[], int& i, ExportOptions& optio
   auto& d = options.d2c;
   options.htmlOptionsUsed = true;
   if (arg != "--html-profile" && arg != "--html-frame" && arg != "--html-frame-index" &&
-      arg != "--html-artboards" && arg != "--html-report" && options.firstD2COption.empty()) {
+      arg != "--html-artboards" && arg != "--html-source-map" && arg != "--html-assets" && arg != "--html-report" && options.firstD2COption.empty()) {
     options.firstD2COption = arg;
   }
-  if (arg == "--html-artboards") options.htmlArtboards = true;
+  if (arg == "--html-source-map") options.htmlSourceMap = true;
+  else if (arg == "--html-artboards") options.htmlArtboards = true;
   else if (arg == "--html-no-cull") d.cullOccluded = false;
   else if (arg == "--html-keep-decor")
     d.keepDecor = true;
@@ -688,6 +691,8 @@ static int ExportToHTML(const ExportOptions& options) {
     request.frameIndex = options.d2c.frameIndex;
     request.frameName = options.d2c.frameName;
     request.artboards = options.htmlArtboards;
+    request.sourceMap = options.htmlSourceMap;
+    request.assetsDirectory = options.d2c.assetsDirectory;
   }
   HTMLD2CReport report;
   std::vector<std::string> written;

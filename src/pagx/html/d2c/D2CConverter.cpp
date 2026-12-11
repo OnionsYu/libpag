@@ -295,6 +295,23 @@ void Converter::cull() {
   extents.clear();
 }
 
+// Imported clip helpers may be selected as the artboard. Include the owning layer's paint
+// when the helper is its only visible child and the viewport is in the same coordinate space.
+Frame Converter::drawingFrame(const Frame& frame) const {
+  auto* layer = frame.layer;
+  if (!layer || layer->name != "__clip" || !layer->mask || !TransparentWrapper(layer)) return frame;
+  auto it = sourceParents.find(layer);
+  if (it == sourceParents.end() || it->second->nodeType() != NodeType::Layer) return frame;
+  auto* owner = static_cast<const Layer*>(it->second);
+  if (owner == layer || owner->composition || !owner->visible ||
+      std::any_of(owner->children.begin(), owner->children.end(), [&](const Layer* sibling) {
+        return sibling != layer && sibling != layer->mask && visible(sibling);
+      })) return frame;
+  auto result = frame;
+  result.layer = owner;
+  return result;
+}
+
 std::vector<Frame> Converter::frames(std::string* error) {
   std::vector<const Layer*> candidates;
   auto level = [&](const std::vector<Layer*>& children) {

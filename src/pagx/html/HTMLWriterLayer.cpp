@@ -24,6 +24,7 @@
 #include "base/utils/MathUtil.h"
 #include "pagx/html/FontSignature.h"
 #include "pagx/html/HTMLWriter.h"
+#include "pagx/html/d2c/D2CSourceMap.h"
 #include "pagx/nodes/BackgroundBlurStyle.h"
 #include "pagx/nodes/BlurFilter.h"
 #include "pagx/nodes/DropShadowStyle.h"
@@ -2551,10 +2552,18 @@ void HTMLWriter::writeLayer(HTMLBuilder& out, const Layer* layer, float parentAl
     // IsValidCustomDataKey() is enforced at import time, but programmatic PAGXDocument
     // construction can bypass that check. Re-validate here so a crafted key cannot inject
     // attribute boundary characters (", >, space) into the emitted HTML tag.
-    if (!IsValidCustomDataKey(key)) {
+    if (!IsValidCustomDataKey(key) ||
+        (_ctx->sources && (key == "pagx-owner" || key == "pagx-source-ref" ||
+                           key == "pagx-instance-path" || key == "comp-id"))) {
       continue;
     }
     out.addAttr(("data-" + key).c_str(), value);
+  }
+  if (_ctx->sources) {
+    out.emitRaw(_ctx->sources->references(layer, _ctx->instances));
+    if (!layer->customData.count("node-id")) out.addAttr("data-node-id", layer->id);
+    auto component = layer->customData.find("component-id");
+    if (component != layer->customData.end()) out.addAttr("data-comp-id", component->second);
   }
   out.addAttr("style", style);
 
@@ -2878,7 +2887,9 @@ void HTMLWriter::writeLayerInner(HTMLBuilder& out, const Layer* layer, float con
   writeLayerContents(out, layer, contentAlpha, childDistribute, LayerPlacement::Background);
 
   if (layer->composition) {
+    _ctx->instances.push_back(layer);
     writeComposition(out, layer->composition, contentAlpha, childDistribute);
+    _ctx->instances.pop_back();
   }
 
   // Restore childLayerOffset before each child writeLayer call: the offset is consumed (cleared)

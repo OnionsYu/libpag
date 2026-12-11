@@ -155,11 +155,24 @@ SourceMap::SourceMap(const Layer* frame, const std::vector<Layer*>& roots,
   records += "</template>\n";
 }
 
-std::string SourceMap::attributes(const D2CNode& n, bool placeholder) {
-  auto it = definitions.find(n.source);
-  if (n.kind == Kind::Slot || it == definitions.end()) return {};
+std::string SourceMap::references(const Layer* layer, const std::vector<const Layer*>& instances) {
+  auto it = definitions.find(layer);
+  if (it == definitions.end()) return {};
   std::string out = Attr("data-pagx-owner", std::to_string(++owners)) +
                     Attr("data-pagx-source-ref", std::to_string(it->second));
+  std::string path;
+  for (auto* instance : instances) {
+    if (!path.empty()) path += " ";
+    path += std::to_string(definitions.at(instance));
+  }
+  if (!path.empty()) out += Attr("data-pagx-instance-path", path);
+  return out;
+}
+
+std::string SourceMap::attributes(const D2CNode& n, bool placeholder) {
+  if (n.kind == Kind::Slot || !n.source) return {};
+  auto out = references(n.source, n.instances);
+  if (out.empty()) return {};
   out += Identity(*n.source, false, placeholder && !n.sourceId.empty() ? &n.sourceId : nullptr);
   if (n.componentSource && n.componentSource != n.source) {
     out += Attr("data-pagx-component-ref", std::to_string(definitions.at(n.componentSource)));
@@ -168,12 +181,6 @@ std::string SourceMap::attributes(const D2CNode& n, bool placeholder) {
       if (k.rfind("component-", 0) == 0 && !n.source->customData.count(k))
         out += Attr("data-" + k, v);
   }
-  std::string path;
-  for (auto* instance : n.instances) {
-    if (!path.empty()) path += " ";
-    path += std::to_string(definitions.at(instance));
-  }
-  if (!path.empty()) out += Attr("data-pagx-instance-path", path);
   return out;
 }
 }  // namespace pagx::d2c

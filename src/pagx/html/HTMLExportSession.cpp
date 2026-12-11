@@ -21,6 +21,7 @@
 #include <fstream>
 #include <regex>
 #include "pagx/html/HTMLPage.h"
+#include "pagx/html/HTMLResourceLocator.h"
 #include "pagx/html/HTMLWriter.h"
 #include "pagx/html/d2c/D2CEmitter.h"
 #if defined(PAG_BUILD_HTML) || defined(PAG_BUILD_PPT)
@@ -40,6 +41,7 @@ struct Session {
   const HTMLExportRequest& options;
   HTMLD2CReport* report;
   std::string* error;
+  HTMLResourceLocator resources{document, options};
   std::optional<d2c::Converter> converter = {};
   std::vector<Frame> frames = {};
 
@@ -54,10 +56,11 @@ struct Session {
     static const std::regex cssURL(R"re(https?://[^\s<>"']+)re");
     if (!options.fontCSS.empty() && !std::regex_match(options.fontCSS, cssURL))
       return Fail(error, "fontCSS must be an HTTP(S) stylesheet URL");
+    resources.prepare();
     if (!PrepareHTMLDocument(document))
       return Fail(error, "document layout failed or external imports are unresolved");
     bool select = options.artboards || options.frameIndex || !options.frameName.empty();
-    if (select || options.graphics == HTMLGraphicsMode::Handoff) {
+    if (select || options.sourceMap || options.graphics == HTMLGraphicsMode::Handoff) {
       converter.emplace(document, options);
     }
     if (select) {
@@ -79,15 +82,27 @@ struct Session {
   }
   std::string render(const Frame& f, HTMLOutputMode mode, HTMLWriterContext& ctx,
                      HTMLD2CFrameReport& stats) {
+    ctx.resources = &resources;
     if (options.graphics == HTMLGraphicsMode::Render) {
+      auto drawing = converter ? converter->drawingFrame(f) : f;
+      std::optional<d2c::SourceMap> sources;
+      if (options.sourceMap) {
+        sources.emplace(drawing.layer, document.layers, *converter);
+        ctx.sources = &*sources;
+      }
       stats.name = f.name;
       stats.sourceId = f.layer ? f.layer->id : "";
       stats.width = f.bounds.width;
       stats.height = f.bounds.height;
-      return BuildHTML(document, f, mode, options.rendering, ctx);
+      auto html = BuildHTML(document, drawing, mode, options.rendering, ctx);
+      if (!ctx.resourceError.empty()) {
+        Fail(error, ctx.resourceError);
+        return {};
+      }
+      return html;
     }
     auto page = converter->buildPage(f, stats);
-    d2c::Assets assets(ctx, options);
+    d2c::Assets assets(ctx);
     d2c::SourceMap sources(f.layer, document.layers, *converter);
     d2c::Emitter emitter(options, stats, assets, sources);
     auto html = emitter.write(page, mode);
@@ -241,6 +256,7 @@ HTMLExportRequest HTMLExportRequest::D2C(const HTMLD2COptions& options) {
   static_cast<HTMLD2COptions&>(request) = options;
   request.graphics = HTMLGraphicsMode::Handoff;
   request.artboards = true;
+  request.sourceMap = true;
   return request;
 }
 
