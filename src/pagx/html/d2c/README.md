@@ -4,20 +4,18 @@
 
 ## 1. 接入 HTML exporter
 
-高保真和 D2C 入口共享 `PrepareHTMLDocument()`，按需执行 `applyLayout()` 并检查外部导入。D2C 从类型化图层建树，直接生成响应式 CSS。高保真入口使用 `HTMLWriter`、坐标舍入和样式提取。两条路径复用 `HTMLBuilder` 转义、蒙版引用收集和内存 ZIP 写入。[文档准备](../HTMLExporter.cpp#L201) · [D2C 导出入口](D2CExporter.cpp) · [资源写入实现](../HTMLWriterUtils.cpp#L56)
-
-**CLI** 在 `pagx export --format html` 下增加 `--html-profile d2c`，缺省走现有高保真路径。`CommandExport.cpp::ExportToHTML` 使用同一次 `FromFile` 的结果调用 C++ API。例如，以下命令将“落地页”导出到 `out/page.html`。
+CLI 与 C++ 客户端使用同一个 HTML 导出会话。`HTMLExportRequest` 可以在原图形、文本和蒙版 Writer 上单独开启选板、推断布局、可编辑正文、语义、控件、来源、主题或视口适配。完整的旧素材交付预设继续生成约定的 DOM 类、响应式样式与回填槽，复用选板、资源目标、整页／片段封装与 ZIP。第 2 至 4 节描述这一交付预设的内部规则。[通用选项与示例](../README.md) · [共享导出会话](../HTMLExportSession.cpp) · [画板内容与封装](../HTMLExporter.cpp)
 
 ```sh
 pagx export --format html --html-profile d2c --input '落地页@1x.pagx' --output out/page.html --html-report
 ```
 
-**C++** 在 `HTMLExporter` 上增加下列具名入口。独立的 `HTMLD2COptions` 承载 D2C 参数，旧二进制调用者仍按原布局传递 `HTMLExportOptions`，现有 `ToFile(doc, path, {})` 等调用也能唯一解析。`HTMLOutputMode` 只表达 Fragment 与 FullDocument。[公共 API](../../../../include/pagx/HTMLExporter.h) · [CLI 入口](../../../cli/CommandExport.cpp#L662)
+旧 C++ 入口将 `HTMLD2COptions` 展开为 `HTMLExportRequest::D2C(options)`。通用 CLI 直接调用 `ToFiles`。新增重载显式接收报告和错误，原有函数符号与选项结构体保留原有 ABI。[公共 API](../../../../include/pagx/HTMLExporter.h) · [CLI 入口](../../../cli/CommandExport.cpp)
 
 | 入口 | 画板选择与交付 |
 | --- | --- |
 | `ToD2CHTML` | 选中一张画板，返回片段或完整 HTML。沿用必选绝对 `resourceDir` 及其目录名作为资源 URL 前缀的约定。 |
-| `ToD2CFiles` | CLI 调用此入口。一次建立文档索引，按场景顺序输出所有匹配画板，返回成功状态及已写完的文件列表。单张使用指定的 HTML 路径。多张使用 `<stem>-<画板名>.html`，每页使用自己的同名资源目录。 |
+| `ToD2CFiles` | 适配通用 `ToFiles`。一次建立文档索引，按场景顺序输出所有匹配画板，返回成功状态及已写完的文件列表。单张使用指定的 HTML 路径。多张使用 `<stem>-<画板名>.html`，每页使用自己的同名资源目录。 |
 | `ToD2CData` | 选中一张画板，通过 `MemZipWriter` 返回含完整 `index.html` 及所需 `assets/` 条目的 ZIP。资源条目写入失败时返回空指针和具体错误。 |
 
 名称选择器沿用 MJS 的精确匹配，另提供从 1 起算的画板序号处理重名。单页入口在候选多于一张时返回名称与序号供选择，零匹配返回错误。批量入口先生成完整文件名清单，对空名、路径分隔符以及清理后重名的情况使用稳定名称与顺序后缀。实测 `Board/A` 和 `Board:A` 在 MJS 中会写到同一路径，C++ 为后一个文件加顺序后缀，两份文件都已通过回归验证。磁盘图片按内容命名，每个资源和页面在写完后发布。批量中途失败时返回已完成的页面清单及错误。
@@ -39,7 +37,7 @@ flowchart LR
 
 | `d2c/` 内的文件 | 对应 MJS | 职责与阶段产物 |
 | --- | --- | --- |
-| `D2CExporter.cpp` | `convert`、`find_frames`、`convert_frame`、`fit_assets` | 调度文档预处理和选板。每张画板创建一个 page 和一个 emitter，构建子树后对无布局的 page 执行 `flowify(page, true)`，最后封装片段或整页。 |
+| [HTMLExportSession](../HTMLExportSession.cpp) 和 [BuildHTML](../HTMLExporter.cpp) | `convert`、`find_frames`、`convert_frame`、`fit_assets` | 共享会话调度布局、选择画板并交付结果。完整预设的 emitter 提供该页专用的 DOM、样式和模板。 |
 | `D2CNode.h` | `N`、`walk`、`plain` | 定义五类 IR 节点、布局、富文本 run 与图形载荷。后续阶段在同一棵树上工作。 |
 | `D2CConverter.h/.cpp`、`D2CGeometry.cpp`、`D2CTree.cpp` | `Converter`、`visible/cull_occluded/expand`、`lrect/prect/subtree_extent/stats/build/collapse` | 从类型化节点建立索引、计算几何和可见性，处理辅助层、绘制顺序及子树分类。`build` 返回零到多个节点，允许穿透无绘制的包装层。 |
 | `D2CGraphics.cpp`、`D2CText.cpp`、`D2CSvg.cpp` | `graphic/paint_css`、`text_node/relayout_lines`、`svg_of/svg_layer` | 实现 converter 的叶节点构建。分别产出形状样式、带样式的文本 run、图片或带 viewBox 的 SVG 载荷。 |

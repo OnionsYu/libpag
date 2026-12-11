@@ -1,16 +1,16 @@
 # `HTMLExporter` 执行流程详解与架构图
 
-`pagx export --format html` 默认使用本文描述的高保真路径。设计稿可通过 `--html-profile d2c` 导出带语义标签、可重排文案和资源占位的响应式 HTML。C++ 调用方通过 `HTMLExporter::ToD2CHTML`、`ToD2CFiles`、`ToD2CData` 分别获取字符串、画板文件和内存 ZIP。[D2C 执行流程、选项与实稿验收](d2c/README.md)
+默认导出整份 PAGX，使用原有 HTML、SVG、WOFF2 和局部栅格化绘制。选板、Flex 推断、Unicode 文本、语义、表单、主题色、来源映射和素材交付均是 HTML 导出选项。CLI 和 C++ 都通过同一个导出会话处理布局、选板、资源和交付。[选项与实稿验收](d2c_integration.md) · [素材交付预设](d2c/README.md)
 
 ## 1. 模块定位与核心设计目标
 
-`pagx::HTMLExporter`（声明于 `include/pagx/HTMLExporter.h`，核心实现位于 `src/pagx/html/`）是 `libpag` 原生 C++ 的 **PAGX → HTML/CSS/SVG 高保真导出引擎**，负责将内存中已完成或待执行布局计算的 `PAGXDocument` 转换为在现代浏览器中与原生 `tgfx` 渲染器**像素级视觉等价**的独立 HTML 片段、完整 HTML 文档或内存 ZIP 资源包。
+`pagx::HTMLExporter`（声明于 `include/pagx/HTMLExporter.h`，核心实现位于 `src/pagx/html/`）是 `libpag` 原生 C++ 的 **PAGX → HTML/CSS/SVG 高保真导出引擎**，负责将内存中已完成或待执行布局计算的 `PAGXDocument` 转换为独立 HTML 片段、完整 HTML 文档或内存 ZIP。设计尺寸下的画面以同一绘制范围的原生 `tgfx` 渲染为参照。
 
 其在工程链路中的核心特征如下：
 
-1. **三态输出入口契约**：
+1. **HTML 交付形式**：
    - `HTMLExporter::ToHTML()`：输出 HTML 字符串（支持 `Fragment` 裸片段或 `FullDocument` 完整文档），将辅助图像与字体资源写入必选绝对目录 `resourceDir`，通过 `<basename(resourceDir)>/...` 相对路径引用。
-   - `HTMLExporter::ToFile()`：面向 CLI（`pagx export --format html`）与文件落盘场景，自动推导同名兄弟资源目录 `<parent>/<stem>/` 并输出完整 HTML 文档。
+   - `HTMLExporter::ToFile()`：用于单页落盘，自动推导同名兄弟资源目录 `<parent>/<stem>/` 并输出完整 HTML 文档。`ToFiles()` 承接 CLI 的单页和批量输出。
    - `HTMLExporter::ToData()`：通过 `MemZipWriter` 在内存中直接打包 `index.html` 与 `assets/*` 资源，零落盘返回 `std::shared_ptr<Data>`。
 2. **原生 CSS 优先、SVG 精确兜底、GPU 离线栅格化补齐的三层渲染策略**：
    - 对常规弹性盒/绝对定位图层、纯色/标准渐变矩形与椭圆、常规排版文本优先生成**轻量原生 HTML `<div>` / `<span>` + CSS**；
@@ -23,69 +23,33 @@
 
 ## 2. 全局端到端执行流程图
 
-从 CLI 或 C++ API 调用入口到最终产物输出，整个导出器共经历 **6 个核心阶段**：
+加载文档后，CLI 把预设和显式选项归一为 `HTMLExportRequest`。默认画板是文档画布。按名称或序号选板时，用画板本地尺寸导出，并保留所属图层的绘制和效果。
 
 ```mermaid
 flowchart TD
-    subgraph EntryLayer ["阶段 0：多态入口与资源输出上下文初始化"]
-        direction TB
-        CLI(["CLI: pagx export --format html<br/>CommandExport::ExportToHTML()"]) --> LoadDoc["PAGXImporter::FromFile()<br/>PrepareDocumentForRendering()"]
-        LoadDoc --> API_File(["HTMLExporter::ToFile(doc, filePath)"])
-        API_File --> DeriveDir["推导兄弟资源目录 parent / stem<br/>固定 HTMLOutputMode::FullDocument"]
-        DeriveDir --> API_HTML(["HTMLExporter::ToHTML(doc, resourceDir, mode)"])
-        API_HTML --> InitDiskCtx["校验绝对路径与 weakly_canonical<br/>初始化 HTMLWriterContext (磁盘写模式)<br/>urlPrefix = basename(resourceDir) + '/'"]
-
-        API_Data(["HTMLExporter::ToData(doc)"]) --> InitZipCtx["创建内存 MemZipWriter<br/>初始化 HTMLWriterContext (ZIP 写模式)<br/>urlPrefix = 'assets/'"]
-    end
-
-    InitDiskCtx --> BuildEntry["进入核心流水线 BuildHTML(doc, mode, options, ctx)"]
-    InitZipCtx --> BuildEntry
-
-    subgraph PrePass ["阶段 1：布局决议与全局资源预通道 (Pre-Passes)"]
-        direction TB
-        BuildEntry --> CheckLayout{"doc.isLayoutApplied()?"}
-        CheckLayout -- "否" --> ApplyLayout["自动执行 doc.applyLayout()"]
-        CheckLayout -- "是" --> CheckValid{"布局成功且无未解析<br/>外部导入节点?"}
-        ApplyLayout --> CheckValid
-        CheckValid -- "否" --> AbortEmpty(["返回空字符串 / 导出失败"])
-        CheckValid -- "是" --> PlusDarkerPass["预通道 1：HTMLPlusDarkerRenderer::RenderAll()<br/>扫描兼容 PlusDarker 图层，临时隐藏自身并用 tgfx<br/>渲染裁剪背景 PNG，生成 base64 feImage 数据"]
-        PlusDarkerPass --> Woff2Pass["预通道 2：内嵌 Font → WOFF2 编译<br/>遍历 NodeType::Font 调 BuildWoff2FromFont()<br/>写出 fonts/font_fN.woff2 并生成 @font-face 规则"]
-    end
-
-    subgraph TreeWalk ["阶段 2 & 3：双缓冲 DOM / SVG 树递归构建"]
-        direction TB
-        Woff2Pass --> InitBuilders["初始化三缓冲 HTMLBuilder: html / defs / body<br/>打开根容器 div[data-pagx-version='1.0']<br/>CollectMaskReferenceLayers() 收集全局蒙版定义层"]
-        InitBuilders --> LayerLoop["遍历顶层 doc.layers（跳过蒙版定义层）<br/>递归调用 HTMLWriter::writeLayer(body, layer)"]
-        LayerLoop --> AssembleRoot["按序拼装根 div 内部结构：<br/>1. 内嵌字体 style (@font-face)<br/>2. 全局隐藏 svg &gt; defs (共享 path / filter / clipPath / grad)<br/>3. 主体图层 DOM 流 body"]
-    end
-
-    subgraph PostPass ["阶段 4 & 5：坐标舍入、样式表提取与文档封装 (Post-Passes)"]
-        direction TB
-        AssembleRoot --> RoundPx["后处理 1：RoundCoordinatesInHTML()<br/>扫描所有 style 属性，跳过 url(...) 载荷<br/>将数值 px 四舍五入至最多 2 位小数 (0px → 0)"]
-        RoundPx --> OptExtract{"options.extractStyleSheet<br/>为 true?"}
-        OptExtract -- "是 (默认)" --> StyleExtract["后处理 2：HTMLStyleExtractor::Extract()<br/>解析 CSS 属性签名 → Base+Modifier 拆分或全串去重<br/>单次独立类回退内联 → 注入排序后的 style 块"]
-        OptExtract -- "否" --> CheckMode{"mode == FullDocument?"}
-        StyleExtract --> CheckMode
-        CheckMode -- "是" --> WrapDoc["后处理 3：WrapAsHTMLDocument()<br/>外包 div[data-pagx-viewport] 与 html/head/body 骨架"]
-        CheckMode -- "否 (Fragment)" --> FinalStr["产出最终 HTML 字符串"]
-        WrapDoc --> FinalStr
-    end
-
-    FinalStr --> OutputDispatch{"按调用入口交付产物"}
-    OutputDispatch -- "ToHTML" --> RetStr(["返回 std::string"])
-    OutputDispatch -- "ToFile" --> WriteDisk(["创建父目录并二进制写入 .html 文件"])
-    OutputDispatch -- "ToData" --> WriteZip(["校验无资源写入错误 → 写入 index.html<br/>zipWriter.finish() 返回内存 ZIP Data"])
+    Entry["CLI 或 HTMLExporter"] --> Session["资源准备、布局、画板选择"]
+    Session --> Frame["每页绘制范围和来源索引"]
+    Frame --> Structure["按选项识别文本、局部行列和语义"]
+    Structure --> Writer["HTMLWriter 按原顺序绘制背景、合成、子层和前景"]
+    Frame --> Resources["WOFF2、蒙版与 PlusDarker 实例背景"]
+    Resources --> Writer
+    Writer --> Rendered["样式提取、组件模板和视口适配"]
+    Frame --> Handoff["完整素材交付预设的 DOM、CSS 和回填槽"]
+    Rendered --> Page["FinishHTMLPage 组装文档或片段"]
+    Handoff --> Page
+    Page --> Output["字符串、画板文件或内存 ZIP"]
 ```
-
----
 
 ## 3. 核心源码文件与职责划分
 
-| 模块 / 文件路径 | 代码行规模 | 核心职责 |
+| 模块 / 文件路径 | 说明 | 核心职责 |
 | :--- | :--- | :--- |
-| `include/pagx/HTMLExporter.h` | `1–191` | 公共 API 定义：`HTMLOutputMode`、`HTMLExportOptions`（`rasterScale`、`extractStyleSheet`）及 `ToHTML` / `ToFile` / `ToData` 静态接口契约 |
-| `src/cli/CommandExport.cpp` | `575–668` | CLI `pagx export` 路由与 `ExportToHTML` 封装：加载 `.pagx`、告警打印、布局准备并调用 `HTMLExporter::ToFile` |
-| `src/pagx/html/HTMLExporter.cpp` | `1–460` | 顶层编排器：路径校验、`BuildHTML` 主干调度、WOFF2 字体预生成、`RoundCoordinatesInHTML` 像素舍入、`WrapAsHTMLDocument` 封装与 ZIP 归档 |
+| `include/pagx/HTMLExporter.h` | 公共接口 | 原有方法和选项保留 ABI。新增重载接受独立的 `HTMLExportRequest`、报告和错误参数。 |
+| `src/cli/CommandExport.cpp` | CLI | 解析预设和显式选项，调用 `HTMLExporter::ToFiles`。 |
+| `src/pagx/html/HTMLExportSession.cpp` | 每次导出 | 布局准备、画板选择、旧 API 适配、资源写入、批量文件命名及 ZIP 归档。 |
+| `src/pagx/html/HTMLResourceLocator.cpp` | 每次导出 | 准备内嵌、本地和 hash 素材，以完整键区分变体。 |
+| `src/pagx/html/HTMLStructure.cpp` | 每张画板 | 将可编辑文本、布局、标签、模板与素材槽映射到原 Writer 的图层宿主。 |
+| `src/pagx/html/HTMLExporter.cpp` | 每张画板 | `BuildHTML`、绘制资源准备、坐标舍入、样式提取和 `FinishHTMLPage`。 |
 | `src/pagx/html/HTMLBuilder.h` | `1–311` | 零依赖缩进式 HTML/SVG 文本构建器：维护标签栈、XML/HTML 属性安全转义（含控制字符净化与换行数字实体保真）及文本 `<br>` 提权输出 |
 | `src/pagx/html/HTMLWriter.h` | `1–636` | 定义核心上下文 `HTMLWriterContext`、防栈溢出守卫 `RecursionGuard`、重复器偏移守卫 `RepeaterOffsetGuard` 及核心写入器 `HTMLWriter` |
 | `src/pagx/html/HTMLWriterLayer.cpp` | `1–2950` | 图层与元素调度中枢：`writeLayer`（Flex/绝对定位、层叠上下文避让、阴影/背景模糊/蒙版/3x3 镜像模糊）、`writeElements` 状态机、`flattenGroup` 扁平化与 `TextBox` 富文本排版 |
@@ -96,7 +60,7 @@ flowchart TD
 | `src/pagx/html/HTMLWriterFilter.cpp` | `1–940` | 滤镜与蒙版定义生成：`writeFilterDefs`（纯 CSS 滤镜快径与 SVG 滤镜链合成去重）、`writeMaskCSS`（内联 SVG `mask-image`）与 `writeClipDef`（`<clipPath>`） |
 | `src/pagx/html/HTMLWriterUtils.cpp` | `1–702` | 底层通用工具：双通道 `writeResource`、外链图片去重拷贝与 Base64 降级、Display P3 / Hex / RGBA 转换、2D/3D 锚点矩阵分解及 RTL 强方向首字符检测 |
 | `src/pagx/html/FontSignature.h/.cpp` | `1–144` | 字体样式上提优化：扫描同图层直属文本的统一字体签名（`CollectUniformSignature`），将公共 `font-*` 属性提至图层 `<div>` 供子 `<span>` 继承 |
-| `src/pagx/html/HTMLPlusDarkerRenderer.h/.cpp` | `1–247` | `PlusDarker` 混合预通道：调用 `tgfx` 离屏渲染剔除当前层后的背景切片 PNG，供 SVG `feComposite` 算术混合像素级复现 |
+| `src/pagx/html/HTMLPlusDarkerRenderer.h/.cpp` | `1–247` | `PlusDarker` 混合预通道：按画板和合成实例用 `tgfx` 离屏渲染该层之前的背景切片 PNG，供 SVG `feComposite` 算术混合像素级复现 |
 | `src/pagx/html/HTMLStaticImageRenderer.h/.cpp` | `1–301` | 静态材质离线栅格化器：构造单元素临时 `PAGXDocument` 并通过 `tgfx` 将 `DiamondGradient`、`ConicGradient`、非 CSS 兼容 `ImagePattern` 渲染为 PNG |
 | `src/pagx/html/HTMLStyleExtractor.h/.cpp` | `1–1055` | 内部样式表提取器：HTML 标签词法扫描、CSS 属性分组、`Base + Modifier` 双类拆分、单次引用类回退内联及前端规范属性重排 |
 
@@ -104,37 +68,15 @@ flowchart TD
 
 ## 4. 分阶段深度执行流程解析
 
-### 阶段 0：多态入口校验与 `HTMLWriterContext` 初始化（`HTMLExporter.cpp`，第 320–457 行）
+### 阶段 0　共享会话与交付
 
-`HTMLExporter` 对外暴露三个无状态静态方法，统一收敛至内部 `BuildHTML()`，差异仅体现在 `HTMLWriterContext` 的资源落盘策略：
+`ToHTML` 返回一个片段或整页，要求传入绝对资源目录。资源 URL 的首段使用编码后的目录名。`ToFile` 写单页，`ToFiles` 按场景顺序写出匹配的画板，报告已完成的文件。磁盘文件逐个暂存并发布。`ToData` 返回包含 `index.html` 和所需 `assets/` 条目的 ZIP。资源或页面写入失败时返回错误。[会话实现](HTMLExportSession.cpp)
 
-1. **`ToHTML(doc, resourceDir, mode, options, errorMsg)`（第 320–366 行）**：
-   - 强制要求 `resourceDir` 非空且为绝对路径，并通过 `std::filesystem::weakly_canonical` 解析符号链接以防御目录穿越。
-   - 提取 `resourceDir` 的末尾目录名拼接 `/` 作为 `ctx.staticImgUrlPrefix`（例如 `/tmp/abc` → `abc/`），并将 `options.rasterScale` 钳制在 `[0.01f, 4.0f]`（默认 `2.0f` 即 `@2x` 高清栅格化）。
-2. **`ToFile(doc, filePath, options, errorMsg)`（第 368–419 行）**：
-   - 自动将输出 HTML 的同级同名目录 `<parent_path>/<stem>` 作为 `resourceDir`，固定以 `HTMLOutputMode::FullDocument` 调用 `ToHTML()`，随后自动创建缺失父目录并以二进制截断模式写入 HTML 文件。
-3. **`ToData(doc, options, errorMsg)`（第 421–457 行）**：
-   - 实例化内存归档器 `MemZipWriter` 挂载到 `ctx.zipWriter`，固定 `ctx.staticImgUrlPrefix = "assets/"`。
-   - 导出过程中所有 `ctx.writeResource(relPath, ...)` 自动写入内存 ZIP 的 `assets/<relPath>` 条目；若任一资源写入失败（`ctx.zipWriteError` 非空），遵循全有或全无（All-or-Nothing）契约整体返回 `nullptr`；成功后追加写入根目录 `index.html` 并返回归档二进制块。
+### 阶段 1　布局、字体与背景采样
 
----
+会话将素材字节提供给布局和绘制，检查布局状态与未解析的外部引用，并确定每页的绘制根。默认文本沿用内嵌 WOFF2 的私用区字形映射。`text=editable` 可为通过检查的简单字形建立 Unicode 映射，在设计宽度使用原字形位置。改字或改变段落宽度后，页面脚本交由浏览器换行，并更新可增长的祖先和后续兄弟。复杂塑形、字体不可用和特殊画笔保留原绘制。[文本与结构](HTMLStructure.cpp)
 
-### 阶段 1：布局前置保障与两项全局预通道（`HTMLExporter.cpp`，第 203–252 行）
-
-进入 `BuildHTML()` 后，在正式遍历图层树前依次完成三项准备工作：
-
-1. **自动布局决议与完整性门禁（第 205–210 行）**：
-   - 检查 `doc.isLayoutApplied()`，若尚未应用布局则自动调用 `doc.applyLayout()` 计算约束布局、Flex 盒子尺寸及文本断行；若布局后仍未就绪或存在未解析的外部导入（`doc.hasUnresolvedImports()`），立即安全中止并返回空串。
-2. **预通道 1：`PlusDarker` 背景预渲染（`HTMLPlusDarkerRenderer::RenderAll`，第 215 行）**：
-   - CSS `mix-blend-mode` 没有原生的 `PlusDarker`（即 `clamp(Sc + Dc - 1, 0, 1)`），若仅用 `darken` 近似会产生明显色偏。
-   - `RenderAll` 递归扫描全树 `BlendMode::PlusDarker` 图层，通过 `CanHandle()` 筛选不含滤镜/蒙版/`scrollRect`/3D 变换且自身与祖先均为纯 2D 平移的兼容图层（`HTMLPlusDarkerRenderer.cpp` 第 64–122 行）。
-   - 获取 GPU 设备锁（`pag::DeviceLockScope`），利用 RAII `VisibilityGuard` **临时将目标图层设为 `visible = false`**，调用 `LayerBuilder::Build` + `tgfx::DisplayList` 将该图层屏幕包围盒区域按 `rasterScale` 离屏渲染为“不含该层自身的纯净背景 PNG”，编码为 `data:image/png;base64,...` 存入 `ctx.plusDarkerBackdrops`（磁盘模式下同步写出 `pd_N.png`）。
-3. **预通道 2：内嵌 `Font` 资源转译 WOFF2 字体（第 222–252 行）**：
-   - 遍历 `doc.nodes` 中的所有 `NodeType::Font` 资源（同时支持含 `Glyph::path` 的矢量字形与含 `Glyph::image` 的位图字形）。
-   - 调用 `BuildWoff2FromFont(font, fontId)` 将字形轮廓（经 `ResolveWoff2GlyphPath` 消除重叠轮廓奇偶填充问题）或位图封装为最小 OpenType-CFF / CBDT 字体并压缩为 WOFF2 二进制流。
-   - 通过 `ctx.writeResource("fonts/font_fN.woff2", ...)` 写出字体文件，拼装 `@font-face` CSS 规则，并将映射表记入 `ctx.woff2Fonts`，供后续 `GlyphRun` 文本以 `PUA`（`U+E000` 起）字符直接渲染原生 `<span>` 而非海量散碎 `<path>`。
-
----
+`PlusDarker` 在独立的 tgfx 图层树上，按选定画板和完整合成实例路径找到目标，裁出它之前已绘制的背景，再通过 SVG 算术滤镜合成。存在依赖性前景、复杂祖先效果或不可支持的变换时使用 `darken` 近似，报告可指出回退原因。[背景采样](HTMLPlusDarkerRenderer.cpp)
 
 ### 阶段 2：根骨架搭建与图层递归渲染流水线（`HTMLWriter::writeLayer`）
 
@@ -278,7 +220,7 @@ flowchart TD
     Pass15 --> Pass23["Pass 2 & 3：HTML 重建与样式表注入<br/>保留原有类名 (如 pagx-group) 拼接新类名，剔除已提取内联 style<br/>按 CSSPropertyOrder 规范顺序格式化 .class 规则块<br/>注入到 &lt;/head&gt; 前（片段模式下前置到输出首部）"]
 
     Pass23 --> CheckWrap
-    CheckWrap -- "是" --> DoWrap["WrapAsHTMLDocument(result, width, height)<br/>生成 DOCTYPE + meta utf-8/viewport + 固定画布尺寸 html/body CSS<br/>外包 div[data-pagx-viewport]"]
+    CheckWrap -- "是" --> DoWrap["FinishHTMLPage(page, mode)<br/>生成 DOCTYPE + meta utf-8/viewport + 固定画布尺寸 html/body CSS<br/>外包 div[data-pagx-viewport]"]
     CheckWrap -- "否" --> Done(["返回最终 HTML 内容"])
     DoWrap --> Done
 ```
@@ -321,6 +263,16 @@ pagx export --input icon.pagx --output icon.html
 pagx export --format html --input showcase.pagx
 ```
 
+下面的命令在同一张画板上绘制图形、输出可编辑正文并附加语义和来源。
+
+```bash
+pagx export --input page.pagx --output page.html --html-frame-index 1 \
+  --html-graphics render --html-layout infer --html-text editable \
+  --html-semantics --html-source-map --html-fit none --html-report
+```
+
+`--html-profile d2c` 展开为旧素材交付预设。可以叠加 `--html-graphics render --html-text editable`，显式选项的优先级与书写顺序无关。外部图片可用 `--html-assets <目录>` 提供。同一片段嵌入多次时，分别传入不同的 `scopeId`。[交付约定](d2c/README.md)
+
 ### 6.2 C++ API 调用示例
 
 ```cpp
@@ -342,4 +294,18 @@ std::string fragment = pagx::HTMLExporter::ToHTML(
 
 // 3. 纯内存导出完整 ZIP 包（含 index.html 与 assets/*）
 std::shared_ptr<pagx::Data> zipArchive = pagx::HTMLExporter::ToData(*doc, opts, &errorMsg);
+```
+
+使用可组合选项时，显式传入报告和错误参数。
+
+```cpp
+pagx::HTMLExportRequest request;
+request.frameIndex = 1;
+request.layout = pagx::HTMLLayoutMode::Infer;
+request.text = pagx::HTMLTextMode::Editable;
+request.semantics = true;
+request.sourceMap = true;
+pagx::HTMLD2CReport report;
+std::string error;
+bool written = pagx::HTMLExporter::ToFile(*doc, "/tmp/out/page.html", request, &report, &error);
 ```
