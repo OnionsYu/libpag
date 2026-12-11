@@ -281,14 +281,6 @@ static HTMLPageContent BuildRenderedPage(PAGXDocument& doc, const d2c::Frame& fr
     }
   }
 
-  // Insert @font-face rules for embedded WOFF2 fonts
-  if (!fontFaceRules.empty()) {
-    html.openTag("style");
-    html.closeTagStart();
-    html.addRawContent(fontFaceRules);
-    html.closeTag();  // </style>
-  }
-
   // Insert SVG defs if any
   std::string defsStr = defs.release();
   if (!defsStr.empty()) {
@@ -309,13 +301,20 @@ static HTMLPageContent BuildRenderedPage(PAGXDocument& doc, const d2c::Frame& fr
 
   std::string nativeHTML = RoundCoordinatesInHTML(html.release());
 
+  HTMLPageContent page;
+  std::string sharedStyles;
   if (options.extractStyleSheet) {
-    nativeHTML = HTMLStyleExtractor::Extract(
-        nativeHTML, ctx.scope.empty() ? "" : "[data-pagx-scope=\"" + ctx.scope + "\"] ",
-        &report.cssClasses);
+    std::string selectorPrefix, classPrefix;
+    if (!ctx.scope.empty()) {
+      if (fragment) selectorPrefix = "[data-pagx-scope=\"" + ctx.scope + "\"] ";
+      else classPrefix = "pagx-" + ctx.scope + "-";
+    }
+    auto extracted = HTMLStyleExtractor::ExtractStyles(nativeHTML, selectorPrefix, classPrefix);
+    nativeHTML = std::move(extracted.markup);
+    sharedStyles = std::move(extracted.styleBlock);
+    report.cssClasses = extracted.classCount;
   }
 
-  HTMLPageContent page;
   auto w = CssFloatToString(ctx.docWidth), h = CssFloatToString(ctx.docHeight);
   report.fit = request.fit == HTMLD2CFit::Auto
                    ? (ctx.docWidth <= 750 ? HTMLD2CFit::Rem : HTMLD2CFit::Scale)
@@ -358,6 +357,8 @@ static HTMLPageContent BuildRenderedPage(PAGXDocument& doc, const d2c::Frame& fr
                 "px;height:" + h + "px;overflow:visible\">\n" + nativeHTML + "\n</div>";
   } else
     page.body = std::move(nativeHTML);
+  if (!fontFaceRules.empty()) page.head += "<style>\n" + fontFaceRules + "</style>\n";
+  page.head += sharedStyles;
   if (!ctx.scope.empty()) {
     auto attr = " data-pagx-scope=\"" + ctx.scope + "\"";
     if (fragment) page.scopeAttribute = attr;

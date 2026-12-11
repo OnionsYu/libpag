@@ -130,7 +130,7 @@ SourceMap::SourceMap(const Layer* frame, const std::vector<Layer*>& roots,
   auto edge = [&](const Node* node) {
     if (node) records += "<span" + Attr("data-pagx-source-ref", ref(node)) + "></span>";
   };
-  records = "<template data-pagx-source-map>";
+  records = "<template" + Attr("data-pagx-source-map", "") + ">";
   if (frame) edge(frame);
   else
     for (auto* layer : roots) edge(layer);

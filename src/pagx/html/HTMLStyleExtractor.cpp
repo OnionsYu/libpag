@@ -658,10 +658,10 @@ static bool IsPosInsideRange(size_t pos, const std::vector<std::pair<size_t, siz
 // Extract
 //==============================================================================
 
-std::string HTMLStyleExtractor::Extract(const std::string& html, const std::string& scope,
-                                        size_t* classCount) {
-  if (classCount) *classCount = 0;
-  if (html.empty()) return html;
+ExtractedHTMLStyles HTMLStyleExtractor::ExtractStyles(const std::string& html,
+                                                     const std::string& selectorPrefix,
+                                                     const std::string& classPrefix) {
+  if (html.empty()) return {};
   auto tags = Tokenize(html);
 
   // Pre-build a set of positions that lie inside <foreignObject>…</foreignObject> blocks.
@@ -733,7 +733,7 @@ std::string HTMLStyleExtractor::Extract(const std::string& html, const std::stri
     tagToEntry[ti] = static_cast<int>(entries.size());
     entries.push_back(entry);
   }
-  if (entries.empty()) return html;
+  if (entries.empty()) return {html, {}, 0};
 
   // Intermediate: group by signature, classify, and assign class names.
   std::unordered_map<std::string, std::vector<int>> sigGroups;
@@ -942,7 +942,7 @@ std::string HTMLStyleExtractor::Extract(const std::string& html, const std::stri
     }
     for (const auto& cn : classNames) {
       if (!classValue.empty()) classValue += " ";
-      classValue += cn;
+      classValue += classPrefix + cn;
     }
     if (!classValue.empty()) {
       output += " class=\"";
@@ -1025,15 +1025,10 @@ std::string HTMLStyleExtractor::Extract(const std::string& html, const std::stri
   }
   output.append(html, prev, html.size() - prev);
 
-  // Pass 3: insert <style> block before </head>. Skipped entirely when every class
-  // was inlined in Pass 1.5, so we never emit an empty <style></style>.
-  if (classCount) *classCount = classRules.size();
-  if (classRules.empty()) {
-    return output;
-  }
+  if (classRules.empty()) return {std::move(output), {}, 0};
   std::string styleBlock = "<style>\n";
   for (const auto& rule : classRules) {
-    styleBlock += scope + "." + rule.className + " {\n";
+    styleBlock += selectorPrefix + "." + classPrefix + rule.className + " {\n";
     auto props = ParseStyleProperties(rule.declarations);
     for (const auto& p : props) {
       styleBlock += "  " + p.name + ": " + p.value + ";\n";
@@ -1041,6 +1036,16 @@ std::string HTMLStyleExtractor::Extract(const std::string& html, const std::stri
     styleBlock += "}\n";
   }
   styleBlock += "</style>\n";
+  return {std::move(output), std::move(styleBlock), classRules.size()};
+}
+
+std::string HTMLStyleExtractor::Extract(const std::string& html, const std::string& scope,
+                                        size_t* classCount) {
+  auto extracted = ExtractStyles(html, scope);
+  if (classCount) *classCount = extracted.classCount;
+  auto& output = extracted.markup;
+  auto& styleBlock = extracted.styleBlock;
+  if (styleBlock.empty()) return std::move(output);
   size_t headEndPos = output.find("</head>");
   if (headEndPos != std::string::npos) {
     output.insert(headEndPos, styleBlock);
@@ -1052,7 +1057,7 @@ std::string HTMLStyleExtractor::Extract(const std::string& html, const std::stri
       output = styleBlock + output;
     }
   }
-  return output;
+  return std::move(output);
 }
 
 }  // namespace pagx

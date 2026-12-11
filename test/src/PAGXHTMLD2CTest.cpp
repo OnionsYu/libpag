@@ -26,9 +26,13 @@
 #include "pagx/PAGXImporter.h"
 #include "pagx/html/d2c/D2CConverter.h"
 #include "pagx/nodes/Composition.h"
+#include "pagx/nodes/Fill.h"
+#include "pagx/nodes/SolidColor.h"
 #include "pagx/nodes/Text.h"
 #include "pagx/nodes/TextBox.h"
 #include "pagx/nodes/ViewModel.h"
+#include "pagx/utils/StringParser.h"
+#include "pagx/xml/XMLDOM.h"
 #include "tgfx/core/ImageCodec.h"
 #include "utils/CliTestUtils.h"
 #include "utils/PAGXImageTestUtils.h"
@@ -466,7 +470,14 @@ CLI_TEST(PAGXHTMLD2CTest, RenderSourceMapIdentifiesCompositionOccurrences) {
   options.sourceMap = true;
   auto html = pagx::HTMLExporter::ToHTML(*doc, ProjectPath::Absolute("test/out/HTMLSource"),
       pagx::HTMLOutputMode::Fragment, options, nullptr, nullptr);
-  ASSERT_NE(html.find("<template data-pagx-source-map>"), std::string::npos);
+  auto start = html.find("<template");
+  auto end = html.find("</template>", start);
+  ASSERT_NE(start, std::string::npos);
+  ASSERT_NE(end, std::string::npos);
+  auto source = pagx::XMLDOM::Make(reinterpret_cast<const uint8_t*>(html.data() + start),
+                                  end + std::string("</template>").size() - start);
+  ASSERT_TRUE(source);
+  ASSERT_NE(source->getRootNode()->findAttribute("data-pagx-source-map"), nullptr);
   EXPECT_NE(html.find("data-pagx-instance-path=\"1\""), std::string::npos);
   EXPECT_NE(html.find("data-pagx-instance-path=\"2\""), std::string::npos);
 }
@@ -630,6 +641,54 @@ CLI_TEST(PAGXHTMLD2CTest, FullRenderedPageImportsEditableTextWithFontLinks) {
     if (node->nodeType() == pagx::NodeType::Text)
       texts.push_back(static_cast<const pagx::Text*>(node.get())->text);
   EXPECT_EQ(texts, (std::vector<std::string>{"Page content"}));
+}
+
+CLI_TEST(PAGXHTMLD2CTest, FullPageRoundTripPreservesSharedStylesAndVisibleText) {
+  auto doc = pagx::PAGXImporter::FromXML(R"(<pagx width="240" height="160">
+    <Layer id="one" width="140" height="30" x="20" y="5"><Text text="First" fontSize="24"/>
+      <Fill color="#123456"/></Layer>
+    <Layer id="two" width="140" height="30" x="20" y="55"><Text text="Second" fontSize="24"/>
+      <Fill color="#123456"/></Layer></pagx>)");
+  ASSERT_TRUE(doc);
+  for (const std::string scope : {"", "widget"}) {
+    for (bool sourceMap : {false, true}) {
+      pagx::HTMLExportRequest request;
+      request.scopeId = scope;
+      request.sourceMap = sourceMap;
+      request.text = pagx::HTMLTextMode::Editable;
+      pagx::HTMLD2CReport report;
+      auto html = pagx::HTMLExporter::ToHTML(*doc, ProjectPath::Absolute("test/out/StyledRoundTrip"),
+          pagx::HTMLOutputMode::FullDocument, request, &report, nullptr);
+      ASSERT_FALSE(html.empty());
+      ASSERT_GT(report.frames.front().cssClasses, 0u);
+      EXPECT_EQ(html.find("<style>", html.find("<body>")), std::string::npos);
+      auto imported = pagx::HTMLImporter::ParseString(html);
+      ASSERT_TRUE(imported) << scope << " sourceMap=" << sourceMap;
+      auto restored = pagx::PAGXImporter::FromXML(pagx::PAGXExporter::ToXML(*imported));
+      ASSERT_TRUE(restored);
+      EXPECT_EQ(std::count_if(restored->nodes.begin(), restored->nodes.end(), [](const auto& node) {
+        return node->nodeType() == pagx::NodeType::Text;
+      }), 2);
+      for (const std::string id : {"one", "two"}) {
+        auto* layer = restored->findNode<pagx::Layer>(scope.empty() ? id : scope + "-" + id);
+        ASSERT_TRUE(layer);
+        EXPECT_EQ(layer->left, 20.f);
+        EXPECT_EQ(layer->top, id == "one" ? 5.f : 55.f);
+        EXPECT_EQ(layer->width, 140.f);
+        EXPECT_EQ(layer->height, 30.f);
+        ASSERT_EQ(layer->contents.size(), 2u);
+        ASSERT_EQ(layer->contents[0]->nodeType(), pagx::NodeType::Text);
+        auto* text = static_cast<const pagx::Text*>(layer->contents[0]);
+        EXPECT_EQ(text->text, id == "one" ? "First" : "Second");
+        EXPECT_EQ(text->fontSize, 24.f);
+        ASSERT_EQ(layer->contents[1]->nodeType(), pagx::NodeType::Fill);
+        auto* color = static_cast<const pagx::Fill*>(layer->contents[1])->color;
+        ASSERT_TRUE(color);
+        ASSERT_EQ(color->nodeType(), pagx::NodeType::SolidColor);
+        EXPECT_EQ(static_cast<const pagx::SolidColor*>(color)->color, pagx::ParseColor("#123456"));
+      }
+    }
+  }
 }
 
 CLI_TEST(PAGXHTMLD2CTest, EditableTextBoxRoundTripPreservesItsOwnLayout) {

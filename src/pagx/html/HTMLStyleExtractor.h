@@ -21,8 +21,18 @@
 
 namespace pagx {
 
+struct ExtractedHTMLStyles {
+  std::string markup;
+  std::string styleBlock;
+  size_t classCount = 0;
+};
+
 class HTMLStyleExtractor {
  public:
+  // Extracts the generated stylesheet separately so the page owns its placement.
+  static ExtractedHTMLStyles ExtractStyles(const std::string& html,
+                                           const std::string& selectorPrefix = {},
+                                           const std::string& classPrefix = {});
   /**
    * Consolidates every `style="..."` attribute in the input HTML into a
    * internal stylesheet injected immediately before `</head>`. Styles are
