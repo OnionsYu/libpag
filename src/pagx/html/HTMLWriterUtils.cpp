@@ -25,8 +25,9 @@
 #include <vector>
 #include "base/utils/MathUtil.h"
 #include "pagx/TextLayout.h"
-#include "pagx/html/HTMLWriter.h"
 #include "pagx/html/HTMLResourceLocator.h"
+#include "pagx/html/HTMLWriter.h"
+#include "pagx/html/d2c/D2CColorBinding.h"
 #include "pagx/html/d2c/D2CEmitter.h"
 #if defined(PAG_BUILD_HTML) || defined(PAG_BUILD_PPT)
 #include "pagx/utils/MemZipWriter.h"
@@ -144,6 +145,15 @@ std::string ColorToRGBA(const Color& color, float extra) {
   ColorToRGB(color, r, g, b);
   return "rgba(" + std::to_string(r) + "," + std::to_string(g) + "," + std::to_string(b) + "," +
          CssFloatToString(a) + ")";
+}
+
+std::string HTMLWriterContext::boundColor(const Node* owner, const Node* source, const Color& color,
+                                          float alpha) const {
+  if (colorBindings) {
+    auto binding = d2c::ColorBinding::Read(owner, source);
+    if (binding) return binding.withFallback(ColorToRGBA(color), alpha);
+  }
+  return ColorToRGBA(color, alpha);
 }
 
 //==============================================================================
@@ -292,6 +302,11 @@ std::string HTMLWriterContext::writeImageAsset(const Image* image, const uint8_t
 
 std::string GetImageSrc(const Image* image, HTMLWriterContext* ctx) {
   if (!image) return {};
+  if (!image->data && image->filePath.rfind("hash:", 0) == 0) {
+    if (ctx && ctx->report && ctx->missingImages.insert(image->filePath).second)
+      ctx->report->diagnostics.push_back("missing image: " + image->filePath);
+    return {};
+  }
   if (ctx && (ctx->zipWriter || (ctx->resources && ctx->resources->supplied(image)))) {
     auto cached = ctx->externalImageAssets.find(image);
     if (cached != ctx->externalImageAssets.end()) return ctx->staticImgUrlPrefix + cached->second;
@@ -361,7 +376,7 @@ std::pair<int, int> GetImageNativeSize(const Image* image) {
 // CSS Gradient Stops
 //==============================================================================
 
-std::string CSSStops(const std::vector<ColorStop*>& stops) {
+std::string CSSStops(const std::vector<ColorStop*>& stops, const HTMLWriterContext* ctx) {
   if (stops.empty()) {
     return "transparent,transparent";
   }
@@ -377,7 +392,8 @@ std::string CSSStops(const std::vector<ColorStop*>& stops) {
     return "transparent,transparent";
   }
   if (stops.size() == 1) {
-    auto c = ColorToRGBA(firstValid->color);
+    auto c = ctx ? ctx->boundColor(firstValid, nullptr, firstValid->color)
+                 : ColorToRGBA(firstValid->color);
     auto pct = CssFloatToString(firstValid->offset * 100.0f);
     return c + " " + pct + "%," + c + " " + pct + "%";
   }
@@ -392,7 +408,7 @@ std::string CSSStops(const std::vector<ColorStop*>& stops) {
       r += ',';
     }
     first = false;
-    r += ColorToRGBA(stops[i]->color);
+    r += ctx ? ctx->boundColor(stops[i], nullptr, stops[i]->color) : ColorToRGBA(stops[i]->color);
     r += ' ';
     r += CssFloatToString(stops[i]->offset * 100.0f);
     r += '%';

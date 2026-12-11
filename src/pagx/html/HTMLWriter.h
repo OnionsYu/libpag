@@ -55,6 +55,8 @@ namespace d2c {
 class SourceMap;
 }
 class HTMLResourceLocator;
+class HTMLStructure;
+struct HTMLD2CFrameReport;
 class MemZipWriter;
 class HTMLWriterContext;
 bool PrepareHTMLDocument(PAGXDocument& document);
@@ -82,7 +84,7 @@ void ColorToRGB(const Color& color, int& r, int& g, int& b);
 std::string ColorToHex(const Color& color);
 std::string ColorToSVGHex(const Color& color);
 std::string ColorToRGBA(const Color& color, float extra = 1.0f);
-std::string CSSStops(const std::vector<ColorStop*>& stops);
+std::string CSSStops(const std::vector<ColorStop*>& stops, const HTMLWriterContext* ctx = nullptr);
 std::string MatrixToCSS(const Matrix& m);
 std::string MatrixTransformToCSS(const Matrix& m);
 std::string Matrix3DToCSS(const Matrix3D& m);
@@ -178,6 +180,13 @@ class HTMLWriterContext {
   d2c::SourceMap* sources = nullptr;
   std::vector<const Layer*> instances = {};
   HTMLResourceLocator* resources = nullptr;
+  bool colorBindings = false;
+  std::string boundColor(const Node* owner, const Node* source, const Color& color,
+                         float alpha = 1.f) const;
+  HTMLStructure* structure = nullptr;
+  HTMLD2CFrameReport* report = nullptr;
+  std::string scope = {};
+  std::unordered_set<std::string> missingImages = {};
   const Layer* pageRoot = nullptr;
   Point pageOrigin = {};
   float docWidth = 0;
@@ -293,7 +302,7 @@ class HTMLWriterContext {
   std::unordered_map<std::string, std::string> filterDefIds = {};
 
   std::string nextId(const std::string& prefix) {
-    return prefix + std::to_string(_id++);
+    return (scope.empty() ? "" : scope + "-") + prefix + std::to_string(_id++);
   }
 
  private:

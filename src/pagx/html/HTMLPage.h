@@ -23,7 +23,20 @@
 
 namespace pagx {
 class HTMLWriterContext;
+namespace d2c {
+class Converter;
+}
+
+struct HTMLPageContent {
+  std::string head;
+  std::string body;
+  std::string language;
+  std::string scopeAttribute;
+};
+
+std::string FinishHTMLPage(const HTMLPageContent& page, HTMLOutputMode mode);
 
 std::string BuildHTML(PAGXDocument& doc, const d2c::Frame& frame, HTMLOutputMode mode,
-                      const HTMLExportOptions& options, HTMLWriterContext& context);
+                      const HTMLExportRequest& options, HTMLWriterContext& context,
+                      d2c::Converter* converter, HTMLD2CFrameReport& report);
 }  // namespace pagx

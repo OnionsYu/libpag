@@ -20,7 +20,7 @@
 #include <filesystem>
 #include <set>
 #include <string_view>
-#include "pagx/HTMLExporter.h"
+#include "pagx/html/HTMLPage.h"
 #include "pagx/html/d2c/D2CConverter.h"
 #include "pagx/html/d2c/D2CSourceMap.h"
 
@@ -45,7 +45,7 @@ class Emitter {
   Emitter(const HTMLD2COptions& options, HTMLD2CFrameReport& report, Assets& assets, SourceMap& sources)
       : options(options), report(report), assets(assets), sources(sources) {
   }
-  std::string write(const D2CNode& page, HTMLOutputMode mode);
+  HTMLPageContent content(const D2CNode& page, HTMLOutputMode mode);
 
  private:
   const HTMLD2COptions& options;

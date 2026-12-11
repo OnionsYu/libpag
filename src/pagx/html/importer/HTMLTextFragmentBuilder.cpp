@@ -213,7 +213,7 @@ Layer* HTMLTextFragmentBuilder::convertPAGXTextHost(const std::shared_ptr<DOMNod
       break;
     }
   }
-  if (!firstSpan) {
+  if (!firstSpan && !element->findAttribute("data-pagx-editable")) {
     // The exporter opens the host container before it knows whether any glyph is emitted, so a
     // text whose glyph ids are all blank still produces an empty container carrying the
     // semantics. Restore it from the container's own cascade rather than dropping the text.
@@ -230,6 +230,24 @@ Layer* HTMLTextFragmentBuilder::convertPAGXTextHost(const std::shared_ptr<DOMNod
                 : containerStyle;
   TextFragment frag = makeFragment(runStyle);
   applyPagxTextMetadata(frag, element.get());
+  if (element->findAttribute("data-pagx-editable")) {
+    // The rendered Unicode is authoritative, including edits made after export.
+    frag.text.clear();
+    std::vector<const DOMNode*> pending;
+    if (element->firstChild) pending.push_back(element->firstChild.get());
+    while (!pending.empty()) {
+      auto* child = pending.back();
+      pending.pop_back();
+      if (child->nextSibling) pending.push_back(child->nextSibling.get());
+      if (child->type == DOMNodeType::Text) frag.text += child->name;
+      else if (child->name == "br")
+        frag.text += '\n';
+      else if (child->firstChild)
+        pending.push_back(child->firstChild.get());
+    }
+    if (frag.text.empty()) return nullptr;
+    return buildPAGXTextHost(element, {std::move(frag)}, containerBox, containerStyle);
+  }
   if (frag.text.empty()) {
     return nullptr;
   }

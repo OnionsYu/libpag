@@ -127,6 +127,27 @@ std::string ColorBinding::cssValue(float paintAlpha) const {
          Alpha(std::max(0.0f, paintAlpha) * 100.0f) + "%, transparent)";
 }
 
+std::string ColorBinding::withFallback(const std::string& color, float alpha) const {
+  // Read() has validated this grammar. Preserve each variable in a nested chain and use
+  // this particular painter's actual color when none of the variables resolve.
+  auto value = expression;
+  std::string result;
+  size_t levels = 0;
+  while (value.substr(0, 4) == "var(") {
+    value = TrimSpace(value.substr(4, value.size() - 5));
+    auto comma = value.find(',');
+    result += "var(" + std::string(TrimSpace(value.substr(0, comma))) + ",";
+    ++levels;
+    if (comma == std::string_view::npos) break;
+    value = TrimSpace(value.substr(comma + 1));
+  }
+  result += color + std::string(levels, ')');
+  if (alpha < 1)
+    result = "color-mix(in srgb, " + result + " " + Alpha(std::max(0.f, alpha) * 100) +
+             "%, transparent)";
+  return result;
+}
+
 std::pair<std::string, std::string> ColorBinding::cssProperty(std::string_view name,
                                                               float alpha) const {
   if (name == property && alpha == 1) {

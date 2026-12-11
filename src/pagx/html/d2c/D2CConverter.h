@@ -87,6 +87,9 @@ class Converter {
   Matrix placement(const Layer* layer) const;
   bool visible(const Layer* layer) const;
   const char* omitted(const Layer* layer) const;
+  bool canReflow() const {
+    return staticLayout;
+  }
   size_t conflicts = 0;
   size_t occludedCount() const {
     return occluded.size();

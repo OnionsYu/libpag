@@ -72,12 +72,19 @@ struct HTMLExportOptions {
   bool extractStyleSheet = true;
 };
 
+enum class HTMLLayoutMode { Source, Infer };
+enum class HTMLTextMode { Preserve, Editable, Authored };
 enum class HTMLGraphicsMode { Render, Handoff };
 
 /** A composable HTML request. The original Options and HTMLD2COptions retain their ABI. */
 struct HTMLExportRequest : HTMLD2COptions {
   HTMLExportOptions rendering = {};
   HTMLGraphicsMode graphics = HTMLGraphicsMode::Render;
+  HTMLLayoutMode layout = HTMLLayoutMode::Source;
+  HTMLTextMode text = HTMLTextMode::Preserve;
+  bool semantics = false;
+  bool controls = false;
+  bool colorBindings = false;
   bool artboards = false;
   bool sourceMap = false;
 

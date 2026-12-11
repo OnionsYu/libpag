@@ -23,6 +23,7 @@
 #include <vector>
 #include "base/utils/MathUtil.h"
 #include "pagx/html/FontSignature.h"
+#include "pagx/html/HTMLStructure.h"
 #include "pagx/html/HTMLWriter.h"
 #include "pagx/html/d2c/D2CSourceMap.h"
 #include "pagx/nodes/BackgroundBlurStyle.h"
@@ -1964,15 +1965,29 @@ void HTMLWriter::writeLayer(HTMLBuilder& out, const Layer* layer, float parentAl
   // a stale offset to the next sibling layer's writeLayer invocation. The guard restores the
   // caller's offsets at destruction regardless of how writeLayer returns.
   RepeaterOffsetGuard offsetGuard(_ctx);
-  if (!layer->visible) {
+  auto* structure = _ctx->structure;
+  if (!layer->visible || (structure && structure->omitted(layer))) {
     out.openTag("div");
-    out.addAttr("style", "display:none");
-    if (!layer->id.empty()) {
-      out.addAttr("id", layer->id);
-    }
+    if (structure && isFlexItem) {
+      auto bounds = layer->layoutBounds();
+      out.addAttr("aria-hidden", "true");
+      out.addAttr("style", "visibility:hidden;pointer-events:none;flex-shrink:0;width:" +
+                               d2c::Pixels(bounds.width) + ";height:" + d2c::Pixels(bounds.height));
+    } else
+      out.addAttr("style", "display:none");
+    if (!layer->id.empty()) out.addAttr("id", layer->id);
     out.closeTagSelfClosing();
     return;
   }
+  struct ComponentCapture {
+    HTMLStructure* structure;
+    std::string id;
+    HTMLBuilder& out;
+    size_t start;
+    ~ComponentCapture() {
+      if (!id.empty()) structure->recordComponent(id, out, start);
+    }
+  } capture{structure, structure ? structure->component(layer) : "", out, out.size()};
 
   bool isFlexContainer = (layer->layout != LayoutMode::None);
   bool needScrollRectWrapper = layer->hasScrollRect;
@@ -2541,9 +2556,9 @@ void HTMLWriter::writeLayer(HTMLBuilder& out, const Layer* layer, float parentAl
     }
   }
 
-  out.openTag("div");
+  out.openTag(structure ? structure->tag(layer) : "div");
   if (!layer->id.empty()) {
-    out.addAttr("id", layer->id);
+    out.addAttr("id", _ctx->scope.empty() ? layer->id : _ctx->scope + "-" + layer->id);
   }
   if (!layer->name.empty()) {
     out.addAttr("data-name", layer->name);
@@ -2565,7 +2580,13 @@ void HTMLWriter::writeLayer(HTMLBuilder& out, const Layer* layer, float parentAl
     auto component = layer->customData.find("component-id");
     if (component != layer->customData.end()) out.addAttr("data-comp-id", component->second);
   }
+  if (structure) {
+    if (!_ctx->sources && !layer->customData.count("node-id"))
+      out.addAttr("data-node-id", layer->id);
+    structure->host(out, layer, style, distributeAlpha ? parentAlpha : 1.f);
+  }
   out.addAttr("style", style);
+  if (structure && structure->writeLeaf(out, layer)) return;
 
   bool hasContent = !layer->contents.empty() || !layer->children.empty();
   if (layer->composition) {

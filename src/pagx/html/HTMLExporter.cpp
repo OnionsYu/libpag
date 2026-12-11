@@ -16,14 +16,16 @@
 //
 /////////////////////////////////////////////////////////////////////////////////////////////////
 
-#include "pagx/html/HTMLPage.h"
 #include <algorithm>
 #include <cctype>
 #include <string>
+#include "pagx/PAGXExporter.h"
 #include "pagx/html/HTMLBuilder.h"
+#include "pagx/html/HTMLPage.h"
+#include "pagx/html/HTMLStructure.h"
 #include "pagx/html/HTMLStyleExtractor.h"
 #include "pagx/html/HTMLWriter.h"
-#include "pagx/html/d2c/D2CSourceMap.h"
+#include "pagx/html/d2c/D2CEmitter.h"
 #include "pagx/nodes/Font.h"
 #include "pagx/utils/ExporterUtils.h"
 #include "pagx/utils/StringParser.h"
@@ -171,26 +173,18 @@ static std::string RoundCoordinatesInHTML(const std::string& html) {
 // ToHTML / ToFile
 //==============================================================================
 
-static std::string WrapAsHTMLDocument(const std::string& fragment, float width, float height) {
-  auto w = CssFloatToString(width);
-  auto h = CssFloatToString(height);
-  std::string bodyStyle = "margin:0;padding:0;width:" + w + "px;height:" + h +
-                          "px;overflow:auto;font-family:sans-serif";
-  std::string viewportStyle =
-      "position:relative;width:" + w + "px;height:" + h + "px;overflow:visible";
-  std::string result = "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n";
-  result += "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n";
-  // Keep the exported document at the composition's original size. Browsers expose the page
-  // scrollbars when the viewport is smaller, while the HTML subset parser still sees absolute
-  // body/canvas dimensions.
-  result += "<style>\n";
-  result += "html { margin:0;padding:0;min-width:" + w + "px;min-height:" + h + "px }\n";
-  result += "body { " + bodyStyle + " }\n";
-  result += "</style>\n</head>\n<body>\n";
-  result += "<div data-pagx-viewport style=\"" + viewportStyle + "\">\n";
-  result += fragment + "\n</div>\n";
-  result += "</body>\n</html>\n";
-  return result;
+std::string FinishHTMLPage(const HTMLPageContent& page, HTMLOutputMode mode) {
+  if (mode == HTMLOutputMode::Fragment) {
+    auto contents = page.head + (page.head.empty() ? "" : "\n") + page.body;
+    return page.scopeAttribute.empty()
+               ? contents
+               : "<div" + page.scopeAttribute + ">\n" + contents + "</div>\n";
+  }
+  auto language = page.language.empty() ? "" : " lang=\"" + page.language + "\"";
+  return "<!DOCTYPE html>\n<html" + language +
+         ">\n<head>\n<meta charset=\"utf-8\">\n"
+         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n" +
+         page.head + "\n</head>\n<body>\n" + page.body + "\n</body>\n</html>\n";
 }
 
 bool PrepareHTMLDocument(PAGXDocument& doc) {
@@ -201,7 +195,29 @@ bool PrepareHTMLDocument(PAGXDocument& doc) {
 }
 
 std::string BuildHTML(PAGXDocument& doc, const d2c::Frame& frame, HTMLOutputMode mode,
-                      const HTMLExportOptions& options, HTMLWriterContext& ctx) {
+                      const HTMLExportRequest& request, HTMLWriterContext& ctx,
+                      d2c::Converter* converter, HTMLD2CFrameReport& report) {
+  const auto& options = request.rendering;
+  if (request.graphics == HTMLGraphicsMode::Handoff && request.text == HTMLTextMode::Authored &&
+      request.layout == HTMLLayoutMode::Infer && request.semantics && request.controls) {
+    auto tree = converter->buildPage(frame, report);
+    d2c::Assets assets(ctx);
+    d2c::Emitter handoff(request, report, assets, *ctx.sources);
+    auto parts = handoff.content(tree, mode);
+    if (!assets.error.empty()) ctx.resourceError = assets.error;
+    return FinishHTMLPage(parts, mode);
+  }
+  ctx.colorBindings = request.colorBindings;
+  const bool fragment = mode == HTMLOutputMode::Fragment;
+  ctx.scope = request.scopeId;
+  if (fragment && ctx.scope.empty() && HTMLStructure::Enabled(request)) {
+    ctx.scope = "p" + d2c::StableId(PAGXExporter::ToXML(doc) + "#" + std::to_string(frame.index));
+  }
+  std::optional<HTMLStructure> structure;
+  if (HTMLStructure::Enabled(request)) {
+    structure.emplace(doc, frame, request, converter, ctx);
+    ctx.structure = &*structure;
+  }
   ctx.pageRoot = frame.layer;
   ctx.pageOrigin = {frame.bounds.x, frame.bounds.y};
   ctx.docWidth = frame.bounds.width;
@@ -232,7 +248,7 @@ std::string BuildHTML(PAGXDocument& doc, const d2c::Frame& frame, HTMLOutputMode
       continue;
     }
     std::string fontId = ctx.nextId("f");
-    auto result = BuildWoff2FromFont(font, fontId);
+    auto result = BuildWoff2FromFont(font, fontId, structure ? structure->aliases(font) : nullptr);
     if (result.woff2Data.empty()) {
       continue;
     }
@@ -259,6 +275,7 @@ std::string BuildHTML(PAGXDocument& doc, const d2c::Frame& frame, HTMLOutputMode
                           "px;height:" + CssFloatToString(ctx.docHeight) + "px;overflow:hidden";
   html.openTag("div");
   html.addAttr("data-pagx-version", "1.0");
+
   html.addAttr("style", rootStyle);
   html.closeTagStart();
 
@@ -307,16 +324,59 @@ std::string BuildHTML(PAGXDocument& doc, const d2c::Frame& frame, HTMLOutputMode
   std::string nativeHTML = RoundCoordinatesInHTML(html.release());
 
   if (options.extractStyleSheet) {
-    nativeHTML = HTMLStyleExtractor::Extract(nativeHTML);
+    nativeHTML = HTMLStyleExtractor::Extract(
+        nativeHTML, ctx.scope.empty() ? "" : "[data-pagx-scope=\"" + ctx.scope + "\"] ");
   }
 
-  std::string result = nativeHTML;
-
-  if (mode == HTMLOutputMode::FullDocument) {
-    result = WrapAsHTMLDocument(result, ctx.docWidth, ctx.docHeight);
+  HTMLPageContent page;
+  auto w = CssFloatToString(ctx.docWidth), h = CssFloatToString(ctx.docHeight);
+  report.fit = request.fit == HTMLD2CFit::Auto
+                   ? (ctx.docWidth <= 750 ? HTMLD2CFit::Rem : HTMLD2CFit::Scale)
+                   : request.fit;
+  if (structure) nativeHTML += structure->finish();
+  if (!request.fontCSS.empty())
+    page.head +=
+        "<link rel=\"stylesheet\" href=\"" + HTMLBuilder::EscapeAttr(request.fontCSS) + "\">\n";
+  if (report.fit != HTMLD2CFit::None) {
+    auto cap = (report.fit == HTMLD2CFit::Vw || report.fit == HTMLD2CFit::Rem)
+                   ? std::max(1.f, 750.f / ctx.docWidth)
+                   : 1.f;
+    auto unit = fragment ? "100cqw" : "100vw";
+    std::string measure =
+        "min(" + CssFloatToString(cap * 100) + "px,calc(" + unit + " * 100 / " + w + "))";
+    if (!fragment && report.fit == HTMLD2CFit::Rem) {
+      page.head += "<style>html{font-size:" + measure + "}</style>\n";
+      measure = "1rem";
+    }
+    page.body =
+        "<div data-pagx-fit style=\"container-type:inline-size;overflow:hidden\">"
+        "<i aria-hidden=\"true\" style=\"position:absolute;visibility:hidden;width:" +
+        measure + "\"></i><div style=\"width:" + w + "px;transform-origin:0 0\">" + nativeHTML +
+        "</div><script>(function(){const host=document.currentScript.parentElement,"
+        "probe=host.firstElementChild,page=probe.nextElementSibling;function fit(){"
+        "const k=probe.getBoundingClientRect().width/100;" +
+        (report.fit == HTMLD2CFit::Scale ? std::string("page.style.transform='scale('+k+')';host."
+                                                       "style.height=page.offsetHeight*k+'px';")
+                                         : std::string("page.style.zoom=k;")) +
+        "}fit();if(window.ResizeObserver){const o=new "
+        "ResizeObserver(fit);o.observe(probe);o.observe(page)}"
+        "else addEventListener('resize',fit)})();</script></div>";
+    if (!fragment) page.head += "<style>body{margin:0;font-family:sans-serif}</style>";
+  } else if (!fragment) {
+    page.head += "<style>\nhtml { margin:0;padding:0;min-width:" + w + "px;min-height:" + h +
+                 "px }\nbody { margin:0;padding:0;width:" + w + "px;height:" + h +
+                 "px;overflow:auto;font-family:sans-serif }\n</style>";
+    page.body = "<div data-pagx-viewport style=\"position:relative;width:" + w + "px;height:" + h +
+                "px;overflow:visible\">\n" + nativeHTML + "\n</div>";
+  } else
+    page.body = std::move(nativeHTML);
+  if (!ctx.scope.empty()) {
+    auto attr = " data-pagx-scope=\"" + ctx.scope + "\"";
+    if (fragment) page.scopeAttribute = attr;
+    else
+      page.body = "<div" + attr + ">" + page.body + "</div>";
   }
-
-  return result;
+  return FinishHTMLPage(page, mode);
 }
 
 }  // namespace pagx

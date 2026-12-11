@@ -298,7 +298,7 @@ void Emitter::emit(const D2CNode& n, const D2CNode& parent, bool relative, bool 
     templates += "<template" + Attr("data-comp", n.component) + Attr("data-name", n.name) + ">\n" +
                  out.substr(start) + "</template>\n";
 }
-std::string Emitter::write(const D2CNode& page, HTMLOutputMode mode) {
+HTMLPageContent Emitter::content(const D2CNode& page, HTMLOutputMode mode) {
   prepare(page);
   bool fragment = mode == HTMLOutputMode::Fragment;
   report.fit = options.fit == HTMLD2CFit::Auto
@@ -348,14 +348,10 @@ std::string Emitter::write(const D2CNode& page, HTMLOutputMode mode) {
   report.cssClasses = rules.size();
   report.svgSymbols = symbols.size();
   report.templates = templated.size();
-  if (!fragment)
-    return "<!DOCTYPE html>\n<html lang=\"zh-CN\"><head>\n<meta charset=\"utf-8\">\n<meta "
-           "name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>" +
-           HTMLBuilder::EscapeHTML(page.name) + "</title>\n" + headLinks() + "<style>\n" +
-           stylesheet(root, "", page.box.width) + "</style></head>\n<body>\n" + body +
-           "</body></html>\n";
-  auto selector = "[data-pagx-d2c=\"" + id + "\"]";
-  return "<div" + Attr("data-pagx-d2c", id) + ">\n" + headLinks() + "<style>\n" +
-         stylesheet(root, selector, page.box.width) + "</style>\n" + body + "</div>\n";
+  auto selector = fragment ? "[data-pagx-d2c=\"" + id + "\"]" : "";
+  return {
+      std::string(fragment ? "" : "<title>" + HTMLBuilder::EscapeHTML(page.name) + "</title>\n") +
+          headLinks() + "<style>\n" + stylesheet(root, selector, page.box.width) + "</style>",
+      std::move(body), "zh-CN", fragment ? Attr("data-pagx-d2c", id) : ""};
 }
 }  // namespace pagx::d2c

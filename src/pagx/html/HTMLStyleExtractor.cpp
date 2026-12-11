@@ -658,7 +658,7 @@ static bool IsPosInsideRange(size_t pos, const std::vector<std::pair<size_t, siz
 // Extract
 //==============================================================================
 
-std::string HTMLStyleExtractor::Extract(const std::string& html) {
+std::string HTMLStyleExtractor::Extract(const std::string& html, const std::string& scope) {
   if (html.empty()) return html;
   auto tags = Tokenize(html);
 
@@ -1030,7 +1030,7 @@ std::string HTMLStyleExtractor::Extract(const std::string& html) {
   }
   std::string styleBlock = "<style>\n";
   for (const auto& rule : classRules) {
-    styleBlock += "." + rule.className + " {\n";
+    styleBlock += scope + "." + rule.className + " {\n";
     auto props = ParseStyleProperties(rule.declarations);
     for (const auto& p : props) {
       styleBlock += "  " + p.name + ": " + p.value + ";\n";

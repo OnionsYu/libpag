@@ -21,10 +21,12 @@
 #include "base/PAGTest.h"
 #include "cli/CommandExport.h"
 #include "pagx/HTMLExporter.h"
+#include "pagx/HTMLImporter.h"
 #include "pagx/PAGXExporter.h"
 #include "pagx/PAGXImporter.h"
 #include "pagx/html/d2c/D2CConverter.h"
 #include "pagx/nodes/Composition.h"
+#include "pagx/nodes/Text.h"
 #include "pagx/nodes/ViewModel.h"
 #include "utils/CliTestUtils.h"
 #include "utils/PAGXImageTestUtils.h"
@@ -458,12 +460,61 @@ CLI_TEST(PAGXHTMLD2CTest, ExportCommandDispatchAndValidation) {
   };
   ASSERT_EQ(run({"--html-profile", "d2c", "--html-fit", "vw", "--html-names", "--html-report"}), 0);
   EXPECT_NE(ReadTextFile(dst).find("var(--u)"), std::string::npos);
-  EXPECT_NE(run({"--html-fit", "rem"}), 0);
+  EXPECT_EQ(run({"--html-fit", "rem"}), 0);
   EXPECT_NE(run({"--format", "svg", "--html-profile", "d2c"}), 0);
   EXPECT_NE(run({"--html-profile", "d2c", "--html-frame-index", "0"}), 0);
   EXPECT_NE(run({"--html-profile", "d2c", "--html-fit", "missing"}), 0);
   EXPECT_NE(run({"--html-profile", "d2c", "--html-frame", "unmatched"}), 0);
 }
+CLI_TEST(PAGXHTMLD2CTest, ComposeOptionsInEitherOrderAndKeepNativeGraphics) {
+  namespace fs = std::filesystem;
+  fs::path dir = ProjectPath::Absolute("test/out/HTMLCompose");
+  fs::create_directories(dir);
+  auto src = (dir / "design.pagx").string(), dst = (dir / "page.html").string();
+  std::ofstream(src) << R"(<pagx width="220" height="60">
+    <Layer name="Board" data-node-type="15" width="220" height="60">
+      <Layer id="a" width="60" height="20"><Text text="Text"/><Fill color="#002244"/></Layer>
+      <Layer id="icon" width="20" height="20" matrix="1,0,0,1,80,0">
+        <Path data="M1 0L12 8L0 12Z"/><Fill color="#abcdef"/></Layer>
+    </Layer></pagx>)";
+  auto run = [&](const std::vector<std::string>& flags) {
+    std::vector<std::string> args = {"export", "--input", src, "--output", dst};
+    args.insert(args.end(), flags.begin(), flags.end());
+    return CallRun(pagx::cli::RunExport, std::move(args));
+  };
+  ASSERT_EQ(run({"--html-profile", "d2c", "--html-graphics", "render", "--html-text", "editable",
+                 "--html-fit", "none"}),
+            0);
+  auto html = ReadTextFile(dst);
+  EXPECT_NE(html.find("data-pagx-source-map"), std::string::npos);
+  EXPECT_NE(html.find("data-pagx-editable="), std::string::npos);
+  EXPECT_NE(html.find("data-pagx-layout=\"row\""), std::string::npos);
+  EXPECT_NE(html.find("<path"), std::string::npos);
+  EXPECT_EQ(html.find("data-ph="), std::string::npos);
+  ASSERT_EQ(run({"--html-text", "editable", "--html-graphics", "render", "--html-fit", "none",
+                 "--html-profile", "d2c"}),
+            0);
+  EXPECT_EQ(ReadTextFile(dst), html);
+  ASSERT_EQ(run({"--html-layout", "source", "--html-text", "preserve", "--html-frame-index", "1"}),
+            0);
+  EXPECT_EQ(ReadTextFile(dst).find("data-pagx-editable="), std::string::npos);
+}
+
+CLI_TEST(PAGXHTMLD2CTest, EditableRoundTripReadsCurrentUnicodeOnce) {
+  auto html = R"(<html><body style="width:200px;height:100px"><p data-pagx-editable="200"
+    data-pagx-font-family="Demo" data-pagx-text="old" style="font-size:16px"><span>新</span><span>文</span>字</p></body></html>)";
+  auto doc = pagx::HTMLImporter::ParseString(html);
+  ASSERT_TRUE(doc);
+  std::vector<std::string> texts;
+  for (const auto& node : doc->nodes)
+    if (node->nodeType() == pagx::NodeType::Text) {
+      auto* t = static_cast<pagx::Text*>(node.get());
+      texts.push_back(t->text);
+      EXPECT_EQ(t->fontFamily, "Demo");
+    }
+  EXPECT_EQ(texts, (std::vector<std::string>{"新文字"}));
+}
+
 CLI_TEST(PAGXHTMLD2CTest, ClippedViewportAndSubpixelCurve) {
   auto doc = pagx::PAGXImporter::FromXML(
       R"(<pagx width="360" height="200"><Layer data-node-type="15" name="Page" width="360" height="200" layout="vertical">

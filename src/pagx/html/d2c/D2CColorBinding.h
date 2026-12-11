@@ -40,6 +40,7 @@ struct ColorBinding {
     return !expression.empty();
   }
   std::string cssValue(float paintAlpha = 1.0f) const;
+  std::string withFallback(const std::string& color, float alpha = 1) const;
   // Split at the authored colon to retain whitespace on both sides in the CSS property map.
   std::pair<std::string, std::string> cssProperty(std::string_view name, float alpha) const;
 };
