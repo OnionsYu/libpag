@@ -606,6 +606,7 @@ void Converter::build(std::vector<D2CNode>& out, const Layer* l, bool flow, Poin
 }
 
 D2CNode Converter::buildPage(const Frame& frame, HTMLD2CFrameReport& report) {
+  selectPage(frame.layer);
   diagnostics = &report;
   report.name = frame.name;
   report.sourceId = frame.layer ? frame.layer->id : "";

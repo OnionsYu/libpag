@@ -85,6 +85,62 @@ CLI_TEST(PAGXHTMLD2CTest, RenderOneArtboardAtItsLocalOrigin) {
   EXPECT_EQ(html.find("900px"), std::string::npos);
   EXPECT_EQ(html.find("data-name=\"Other\""), std::string::npos);
 }
+
+CLI_TEST(PAGXHTMLD2CTest, OverlappingArtboardsCullOnlyInsideTheSelectedPage) {
+  auto doc = pagx::PAGXImporter::FromXML(R"(<pagx width="100" height="100"><Layer>
+    <Layer name="A" data-node-type="15" width="100" height="100">
+      <Rectangle size="100,100"/><Fill color="#FF0000"/>
+      <Layer><Rectangle size="10,10"/><Fill color="#FF0000"/></Layer>
+      <Layer><Rectangle size="20,20"/><Fill color="#000000"/></Layer>
+    </Layer>
+    <Layer name="B" data-node-type="15" width="100" height="100">
+      <Rectangle size="100,100"/><Fill color="#00FF00"/></Layer></Layer></pagx>)");
+  ASSERT_TRUE(doc);
+  auto path = ProjectPath::Absolute("test/out/OverlappingBoards/page.html");
+  pagx::HTMLExportRequest options = pagx::HTMLExportRequest::D2C();
+  pagx::HTMLD2CReport report;
+  std::vector<std::string> files;
+  std::string error;
+  for (bool cull : {false, true}) {
+    options.cullOccluded = cull;
+    options.frameName.clear();
+    options.frameIndex = 0;
+    ASSERT_TRUE(pagx::HTMLExporter::ToFiles(*doc, path, options, &files, &report, &error)) << error;
+    ASSERT_EQ(report.frames.size(), 2u);
+    EXPECT_EQ(report.frames[0].name, "A");
+    EXPECT_EQ(report.frames[1].name, "B");
+    EXPECT_EQ(report.occluded, cull ? 1u : 0u);
+    options.frameName = "A";
+    ASSERT_TRUE(pagx::HTMLExporter::ToFile(*doc, path, options, &report, &error)) << error;
+    EXPECT_EQ(report.frames.front().name, "A");
+    options.frameName.clear();
+    options.frameIndex = 2;
+    ASSERT_TRUE(pagx::HTMLExporter::ToFile(*doc, path, options, &report, &error)) << error;
+    EXPECT_EQ(report.frames.front().name, "B");
+    EXPECT_EQ(report.occluded, 0u);
+  }
+}
+
+CLI_TEST(PAGXHTMLD2CTest, OcclusionUsesResolvedPaintInsetsOnBothLayers) {
+  auto compare = [](const std::string& lower, const std::string& upper, size_t expected) {
+    auto doc = pagx::PAGXImporter::FromXML("<pagx width=\"100\" height=\"100\"><Layer " + lower +
+        "><Rectangle size=\"10,10\"/><Fill color=\"#FF0000\"/></Layer><Layer " + upper +
+        "><Rectangle size=\"25,25\"/><Fill color=\"#00FF00\"/></Layer></pagx>");
+    ASSERT_TRUE(doc);
+    pagx::HTMLExportRequest options;
+    options.cullOccluded = true;
+    pagx::HTMLD2CReport report;
+    auto html = pagx::HTMLExporter::ToHTML(*doc, ProjectPath::Absolute("test/out/CullInsets"),
+        pagx::HTMLOutputMode::Fragment, options, &report, nullptr);
+    ASSERT_FALSE(html.empty());
+    EXPECT_EQ(report.occluded, expected) << lower << " / " << upper;
+  };
+  const std::string size = "width=\"100\" height=\"100\"";
+  compare(size, size + " padding=\"30\"", 0);
+  compare(size + " padding=\"30\"", size, 0);
+  compare(size + " padding=\"30\"", size + " contentsPadding=\"30\"", 1);
+  compare(size, size + " padding=\"30\" contentsPadding=\"0\"", 1);
+}
 CLI_TEST(PAGXHTMLD2CTest, PlainDocumentUsesWholeCanvas) {
   auto doc = pagx::PAGXImporter::FromXML(R"(<pagx width="840" height="400">
     <Layer><Text text="hello"/></Layer><Layer><Rectangle size="8,4"/><Fill color="#123456"/></Layer></pagx>)");
@@ -108,10 +164,12 @@ CLI_TEST(PAGXHTMLD2CTest, OcclusionRequiresActualOpaqueGeometry) {
   doc->applyLayout();
   pagx::HTMLD2COptions options;
   Converter converter(*doc, options);
+  converter.selectPage(nullptr);
   EXPECT_FALSE(converter.visible(doc->findNode<pagx::Layer>("covered")));
   EXPECT_TRUE(converter.visible(doc->findNode<pagx::Layer>("outside")));
   doc->viewModel = doc->makeNode<pagx::ViewModel>();
   Converter bound(*doc, options);
+  bound.selectPage(nullptr);
   EXPECT_TRUE(bound.visible(doc->findNode<pagx::Layer>("covered")));
 }
 
@@ -289,6 +347,7 @@ CLI_TEST(PAGXHTMLD2CTest, VisibilityKeepsLayoutAndBackdropDependencies) {
   ASSERT_TRUE(doc);
   doc->applyLayout();
   Converter proof(*doc, opts);
+  proof.selectPage(nullptr);
   EXPECT_TRUE(proof.visible(doc->findNode<pagx::Layer>("bottom")));
   EXPECT_TRUE(proof.visible(doc->findNode<pagx::Layer>("fractional")));
 }
@@ -751,6 +810,7 @@ CLI_TEST(PAGXHTMLD2CTest, ClippedViewportAndSubpixelCurve) {
   doc->applyLayout();
   pagx::HTMLD2COptions options;
   Converter cv(*doc, options);
+  cv.selectPage(cv.frames(nullptr).front().layer);
   EXPECT_FALSE(cv.visible(doc->findNode<pagx::Layer>("old")));
   EXPECT_TRUE(cv.visible(doc->findNode<pagx::Layer>("cover")));
   pagx::HTMLD2CFrameReport report;

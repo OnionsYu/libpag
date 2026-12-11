@@ -78,7 +78,6 @@ struct Session {
     }
     if (report && converter) {
       report->positioningConflicts = converter->conflicts;
-      report->occluded = converter->occludedCount();
     }
     if (frames.empty()) return false;
     if (single && frames.size() > 1) {
@@ -94,6 +93,7 @@ struct Session {
     ctx.report = report ? &stats : nullptr;
     auto drawing =
         converter && options.graphics == HTMLGraphicsMode::Render ? converter->drawingFrame(f) : f;
+    if (converter) converter->selectPage(drawing.layer);
     std::optional<d2c::SourceMap> sources;
     if (options.sourceMap) {
       sources.emplace(drawing.layer, document.layers, *converter);
@@ -112,7 +112,10 @@ struct Session {
     return html;
   }
   void completed(HTMLD2CFrameReport stats) {
-    if (report) report->frames.push_back(std::move(stats));
+    if (report) {
+      if (converter) report->occluded += converter->occludedCount();
+      report->frames.push_back(std::move(stats));
+    }
   }
 };
 bool DiskContext(HTMLWriterContext& ctx, fs::path dir, std::string* error) {

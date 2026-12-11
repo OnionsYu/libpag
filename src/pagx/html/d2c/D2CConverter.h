@@ -79,6 +79,7 @@ class Converter {
  public:
   Converter(const PAGXDocument& document, const HTMLD2COptions& options);
   std::vector<Frame> frames(std::string* error);
+  void selectPage(const Layer* root);
   D2CNode buildPage(const Frame& frame, HTMLD2CFrameReport& report);
   Frame drawingFrame(const Frame& frame) const;
   Rect localBounds(const Layer* layer);
@@ -101,6 +102,7 @@ class Converter {
   bool design = false;
   bool staticLayout = true;
   std::unordered_set<const Layer*> masks = {};
+  std::optional<const Layer*> pageRoot = {};
   std::unordered_set<const Layer*> occluded = {};
   std::unordered_map<const Layer*, Expanded> expanded = {};
   std::unordered_map<const Layer*, Rect> bounds = {};
@@ -126,7 +128,8 @@ class Converter {
   bool textNode(D2CNode& node, const Layer* layer, float parentWidth);
   std::optional<SvgContent> svg(const Layer* layer);
   Rect subtreeExtent(const Layer* layer);
-  void cull();
+  void resetPage();
+  void cull(const Layer* root);
 };
 
 }  // namespace pagx::d2c

@@ -77,16 +77,16 @@ std::optional<Rect> Cover(const Layer* l) {
   if (l->hasConstraints() || rect->hasConstraints() || rect->roundness != 0 || fill->alpha != 1 ||
       fill->blendMode != BlendMode::Normal || ColorBinding::Read(fill) || !OpaquePaint(fill->color))
     return {};
-  auto area = GeometryBounds(rect);
-  if (area && l->hasScrollRect) {
+  auto area = rect->layoutBounds();
+  if (l->hasScrollRect) {
     if (l->scrollRect.x != 0 || l->scrollRect.y != 0) return {};
-    area = Rect::MakeLTRB(std::max(area->x, 0.f), std::max(area->y, 0.f),
-                          std::min(Right(*area), Right(l->scrollRect)),
-                          std::min(Bottom(*area), Bottom(l->scrollRect)));
+    area = Rect::MakeLTRB(std::max(area.x, 0.f), std::max(area.y, 0.f),
+                          std::min(Right(area), Right(l->scrollRect)),
+                          std::min(Bottom(area), Bottom(l->scrollRect)));
   }
-  if (area && l->clipToBounds &&
+  if (l->clipToBounds &&
       (!std::isfinite(l->width) || !std::isfinite(l->height) ||
-       !Contains({0, 0, l->width, l->height}, *area)))
+       !Contains({0, 0, l->width, l->height}, area)))
     return {};
   return area;
 }
@@ -115,9 +115,10 @@ Converter::Converter(const PAGXDocument& document, const HTMLD2COptions& config)
     for (auto* child : children) {
       auto [it, inserted] = sourceParents.emplace(child, parent);
       // A shared layer without an unambiguous parent cannot join a reconstructed sibling run.
-      if (!inserted && it->second != parent) it->second = child;
+      if (!inserted) it->second = child;
     }
   };
+  recordParents(nullptr, doc.layers);
   for (auto& n : doc.nodes) {
     auto type = n->nodeType();
     if (type == NodeType::Composition) {
@@ -133,7 +134,6 @@ Converter::Converter(const PAGXDocument& document, const HTMLD2COptions& config)
     if (!l->timelines.empty() || l->externalDoc || !l->vmContext.empty()) staticLayout = false;
     if (!l->includeInLayout && Metadata(l, "stack-positioning") == "auto") ++conflicts;
   }
-  if (options.cullOccluded && staticLayout) cull();
 }
 
 bool Converter::visible(const Layer* layer) const {
@@ -175,7 +175,23 @@ const Expanded& Converter::expand(const Layer* l) {
   return expanded.emplace(l, std::move(result)).first->second;
 }
 
-void Converter::cull() {
+void Converter::resetPage() {
+  pageRoot.reset();
+  occluded.clear();
+  expanded.clear();
+  bounds.clear();
+  extents.clear();
+  statistics.clear();
+}
+
+void Converter::selectPage(const Layer* root) {
+  if (!options.cullOccluded || !staticLayout || (pageRoot && *pageRoot == root)) return;
+  resetPage();
+  pageRoot = root;
+  cull(root);
+}
+
+void Converter::cull(const Layer* root) {
   std::unordered_set<const Layer*> marks;
   std::unordered_map<const Layer*, std::optional<Rect>> measured;
   // Compute a proven outer bound for lower siblings. A mask bounds the entire painted
@@ -184,7 +200,8 @@ void Converter::cull() {
       [&](const Layer* l) -> std::optional<Rect> {
     if (auto it = measured.find(l); it != measured.end()) return it->second;
     measured.emplace(l, std::nullopt);
-    if (l->hasConstraints() || !l->styles.empty() || !l->filters.empty() || HasLayer3DTransform(l))
+    if (l->hasConstraints() || !l->styles.empty() || !l->filters.empty() || HasLayer3DTransform(l) ||
+        (design && placement(l) != BuildLayerMatrix(l)))
       return {};
     if (l->mask) return measured[l] = painted(l->mask);
     if (l->hasScrollRect)
@@ -202,9 +219,10 @@ void Converter::cull() {
     };
     for (auto* e : l->contents) {
       if (e->nodeType() == NodeType::Fill) continue;
-      auto b = GeometryBounds(e);
-      if (!b) return {};
-      add(*b);
+      auto type = e->nodeType();
+      if (type != NodeType::Rectangle && type != NodeType::Ellipse && type != NodeType::Path)
+        return {};
+      add(LayoutNode::AsLayoutNode(e)->layoutBounds());
     }
     for (auto* c : l->children)
       if (visible(c)) {
@@ -244,11 +262,13 @@ void Converter::cull() {
     bool flowParent = l && (l->layout != LayoutMode::None || !Metadata(l, "stack-mode").empty());
     for (size_t j = 1; j < children.size(); ++j) {
       auto* upper = children[j];
-      const auto m = placement(upper);
-      // Axis-aligned reflections, scales and quarter-turns also preserve rectangular coverage.
       if (!visible(upper) || backdrop(upper) || maskContents.count(upper) ||
-          (flowParent && FlowItem(upper)) || !((m.b == 0 && m.c == 0) || (m.a == 0 && m.d == 0)))
-        continue;
+          (flowParent && FlowItem(upper))) continue;
+      const auto m = placement(upper);
+      // Flex may reproduce a design placement in the browser instead of the stored transform.
+      if (design && m != BuildLayerMatrix(upper)) continue;
+      // Axis-aligned reflections, scales and quarter-turns also preserve rectangular coverage.
+      if (!((m.b == 0 && m.c == 0) || (m.a == 0 && m.d == 0))) continue;
       auto cover = Cover(upper);
       if (!cover || cover->isEmpty()) continue;
       auto area = MapBounds(m, *cover);
@@ -262,7 +282,8 @@ void Converter::cull() {
         auto* lower = children[i - 1];
         if (!visible(lower)) continue;
         if (backdrop(lower)) break;
-        if (maskContents.count(lower) || lower->hasConstraints() || (flowParent && FlowItem(lower)))
+        if (lower == root || sourceParents.at(lower) == lower || maskContents.count(lower) ||
+            lower->hasConstraints() || (flowParent && FlowItem(lower)))
           continue;
         if (coversViewport) {
           marks.insert(lower);
@@ -280,19 +301,26 @@ void Converter::cull() {
       }
     }
   };
-  if (!design) siblings(doc.layers, nullptr);
-  for (const auto& n : doc.nodes) {
-    if (n->nodeType() == NodeType::Layer) {
-      auto* l = static_cast<const Layer*>(n.get());
-      if (!maskContents.count(l)) siblings(l->children, l);
-    } else if (n->nodeType() == NodeType::Composition) {
-      siblings(static_cast<const Composition*>(n.get())->layers, nullptr);
+  std::unordered_set<const Layer*> visited;
+  std::unordered_set<const Composition*> compositions;
+  if (root) pending.push_back(root);
+  else {
+    siblings(doc.layers, nullptr);
+    pending.assign(doc.layers.begin(), doc.layers.end());
+  }
+  while (!pending.empty()) {
+    auto* layer = pending.back();
+    pending.pop_back();
+    if (!visible(layer) || maskContents.count(layer) || !visited.insert(layer).second) continue;
+    siblings(layer->children, layer);
+    pending.insert(pending.end(), layer->children.begin(), layer->children.end());
+    if (layer->composition && compositions.insert(layer->composition).second) {
+      const auto& children = layer->composition->layers;
+      siblings(children, nullptr);
+      pending.insert(pending.end(), children.begin(), children.end());
     }
   }
   occluded = std::move(marks);
-  expanded.clear();
-  bounds.clear();
-  extents.clear();
 }
 
 // Imported clip helpers may be selected as the artboard. Include the owning layer's paint
@@ -301,11 +329,13 @@ Frame Converter::drawingFrame(const Frame& frame) const {
   auto* layer = frame.layer;
   if (!layer || layer->name != "__clip" || !layer->mask || !TransparentWrapper(layer)) return frame;
   auto it = sourceParents.find(layer);
-  if (it == sourceParents.end() || it->second->nodeType() != NodeType::Layer) return frame;
+  if (it == sourceParents.end() || !it->second || it->second->nodeType() != NodeType::Layer)
+    return frame;
   auto* owner = static_cast<const Layer*>(it->second);
   if (owner == layer || owner->composition || !owner->visible ||
       std::any_of(owner->children.begin(), owner->children.end(), [&](const Layer* sibling) {
-        return sibling != layer && sibling != layer->mask && visible(sibling);
+        return sibling && sibling != layer && !masks.count(sibling) && sibling->visible &&
+               sibling->alpha > 0;
       })) return frame;
   auto result = frame;
   result.layer = owner;
@@ -313,6 +343,7 @@ Frame Converter::drawingFrame(const Frame& frame) const {
 }
 
 std::vector<Frame> Converter::frames(std::string* error) {
+  if (pageRoot) resetPage();
   std::vector<const Layer*> candidates;
   auto level = [&](const std::vector<Layer*>& children) {
     std::vector<const Layer*> out;
