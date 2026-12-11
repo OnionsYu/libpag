@@ -59,3 +59,5 @@ cmake-build-debug/pagx import tools/pagx2html/reviews/a26646f21/controls.html \
 ```
 
 原生渲染和导出器可能同时缺失同一素材。结合报告的 `hash:` 定义数、实际素材槽数和导出日志解读分数。语料补齐后可使用相同参数复测，并保存新报告。
+
+本轮的五个修复提交、逐画板前后指标与两张复现画板的对照图见[分阶段验证报告](reviews/a26646f21/verification.html)。

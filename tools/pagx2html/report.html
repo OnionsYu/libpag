@@ -225,11 +225,13 @@
       .doclinks a {
         margin-right: 14px;
       }
-      .finding {
+      .finding,
+      .repair {
         border-top: 1px solid var(--line);
         padding: 13px 0;
       }
-      .finding h3 {
+      .finding h3,
+      .repair h3 {
         margin: 0;
       }
       .location {
@@ -290,7 +292,8 @@
         <div id="revision"></div>
         <nav aria-label="报告导航">
           <a href="#viewer">图像对照</a><a href="#boards">画板明细</a>
-          <a id="reviewLink" href="#review" hidden>提交审查</a><a href="#method">评估方法</a>
+          <a id="reviewLink" href="#review" hidden>提交审查</a>
+          <a id="repairLink" href="#repairs" hidden>修复方案</a><a href="#method">评估方法</a>
         </nav>
       </div>
     </header>
@@ -315,6 +318,7 @@
         <p id="rule" class="muted"></p>
       </section>
       <section id="review" hidden></section>
+      <section id="repairs" hidden></section>
       <section id="boards">
         <h2>画板明细</h2>
         <div class="scroll">
@@ -448,6 +452,27 @@
           '</ul><p>' +
           esc(r.validation) +
           '</p></details>';
+        const repairs = r.findings.filter((f) => f.repair?.steps?.length);
+        if (repairs.length) {
+          el('repairLink').hidden = false;
+          el('repairs').hidden = false;
+          el('repairs').innerHTML =
+            '<h2>修复方案与验收</h2>' +
+            repairs
+              .map((f) => {
+                const { steps, trial, acceptance } = f.repair;
+                return (
+                  `<article class="repair"><h3>${esc(f.priority)} · ${esc(f.title)}</h3><ol>` +
+                  steps.map((step) => `<li>${esc(step)}</li>`).join('') +
+                  '</ol>' +
+                  (trial ? `<p><b>局部验证</b>　${esc(trial)}</p>` : '') +
+                  (acceptance ? `<p><b>验收条件</b>　${esc(acceptance)}</p>` : '') +
+                  '</article>'
+                );
+              })
+              .join('') +
+            (r.repairValidation ? '<h3>回归顺序</h3><p>' + esc(r.repairValidation) + '</p>' : '');
+        }
       }
       el('rows').innerHTML = run.cases
         .map(
