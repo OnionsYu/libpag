@@ -205,8 +205,14 @@ bool HTMLStructure::paragraph(const Layer* l) {
     return false;
   if (p.box && !p.ownsTextBox) {
     const auto bounds = l->layoutBounds();
-    if (p.box->hasConstraints() || (std::isfinite(p.box->width) && p.box->width != bounds.width) ||
-        (std::isfinite(p.box->height) && p.box->height != bounds.height))
+    // Flex and percent allocations round up. A fractional design descriptor can represent
+    // that same allocation, while an independently authored fixed extent is exact.
+    auto matches = [](float descriptor, float authored, float allocated) {
+      return !std::isfinite(descriptor) || descriptor == allocated ||
+             (authored != allocated && std::ceil(descriptor) == allocated);
+    };
+    if (p.box->hasConstraints() || !matches(p.box->width, l->width, bounds.width) ||
+        !matches(p.box->height, l->height, bounds.height))
       return false;
   }
   // A sibling TextBox without text is a layout descriptor for positioned design glyphs.

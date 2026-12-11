@@ -599,6 +599,27 @@ CLI_TEST(PAGXHTMLD2CTest, EditableTextBoxRoundTripPreservesItsOwnLayout) {
   }
 }
 
+CLI_TEST(PAGXHTMLD2CTest, EmptyTextBoxDescriptorMatchesAllocatedPixelExtent) {
+  auto doc = pagx::PAGXImporter::FromXML(R"(<pagx width="300" height="100">
+    <Layer width="55" height="30" layout="horizontal">
+      <Layer id="rounded" flex="1"><Group><Text text="Title"/><Fill color="#123456"/></Group>
+        <TextBox width="54.42" lineHeight="22"/></Layer></Layer>
+    <Layer id="distinct" width="250" height="30"><Group><Text text="Other"/><Fill color="#123456"/>
+      </Group><TextBox width="75" lineHeight="22"/></Layer></pagx>)");
+  ASSERT_TRUE(doc);
+  pagx::HTMLExportRequest request;
+  request.scopeId = "fraction";
+  request.text = pagx::HTMLTextMode::Editable;
+  auto html = pagx::HTMLExporter::ToHTML(*doc, ProjectPath::Absolute("test/out/HTMLBoxExtent"),
+                                         pagx::HTMLOutputMode::Fragment, request, nullptr, nullptr);
+  for (const auto& id : {std::string("rounded"), std::string("distinct")}) {
+    auto pos = html.find("id=\"fraction-" + id + "\"");
+    ASSERT_NE(pos, std::string::npos) << id;
+    auto host = html.substr(pos, html.find('>', pos) - pos);
+    EXPECT_EQ(host.find("data-pagx-editable=") != std::string::npos, id == "rounded") << id;
+  }
+}
+
 CLI_TEST(PAGXHTMLD2CTest, ExplicitLayoutKeepsHiddenChildrenAndNegativeGap) {
   auto doc = pagx::PAGXImporter::FromXML(R"(<pagx width="100" height="30">
     <Layer layout="horizontal" gap="-4" width="100" height="30">
