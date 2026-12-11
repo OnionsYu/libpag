@@ -20,6 +20,7 @@
 #include <cmath>
 #include <fstream>
 #include <regex>
+#include "pagx/html/HTMLPage.h"
 #include "pagx/html/HTMLWriter.h"
 #include "pagx/html/d2c/D2CEmitter.h"
 #if defined(PAG_BUILD_HTML) || defined(PAG_BUILD_PPT)
@@ -35,14 +36,14 @@ bool Fail(std::string* error, const std::string& message) {
   return false;
 }
 struct Session {
-  const PAGXDocument& document;
-  const HTMLD2COptions& options;
+  PAGXDocument& document;
+  const HTMLExportRequest& options;
   HTMLD2CReport* report;
   std::string* error;
   std::optional<d2c::Converter> converter = {};
   std::vector<Frame> frames = {};
 
-  bool open(PAGXDocument& doc, bool single) {
+  bool open(bool single) {
     if (error) error->clear();
     if (report) *report = {};
     if (!std::isfinite(options.iconMax) || options.iconMax <= 0)
@@ -53,11 +54,18 @@ struct Session {
     static const std::regex cssURL(R"re(https?://[^\s<>"']+)re");
     if (!options.fontCSS.empty() && !std::regex_match(options.fontCSS, cssURL))
       return Fail(error, "fontCSS must be an HTTP(S) stylesheet URL");
-    if (!PrepareHTMLDocument(doc))
+    if (!PrepareHTMLDocument(document))
       return Fail(error, "document layout failed or external imports are unresolved");
-    converter.emplace(doc, options);
-    frames = converter->frames(error);
-    if (report) {
+    bool select = options.artboards || options.frameIndex || !options.frameName.empty();
+    if (select || options.graphics == HTMLGraphicsMode::Handoff) {
+      converter.emplace(document, options);
+    }
+    if (select) {
+      frames = converter->frames(error);
+    } else {
+      frames.push_back({nullptr, "page", {0, 0, document.width, document.height}, 1});
+    }
+    if (report && converter) {
       report->positioningConflicts = converter->conflicts;
       report->occluded = converter->occludedCount();
     }
@@ -71,6 +79,13 @@ struct Session {
   }
   std::string render(const Frame& f, HTMLOutputMode mode, HTMLWriterContext& ctx,
                      HTMLD2CFrameReport& stats) {
+    if (options.graphics == HTMLGraphicsMode::Render) {
+      stats.name = f.name;
+      stats.sourceId = f.layer ? f.layer->id : "";
+      stats.width = f.bounds.width;
+      stats.height = f.bounds.height;
+      return BuildHTML(document, f, mode, options.rendering, ctx);
+    }
     auto page = converter->buildPage(f, stats);
     d2c::Assets assets(ctx, options);
     d2c::SourceMap sources(f.layer, document.layers, *converter);
@@ -155,11 +170,11 @@ bool Publish(const fs::path& path, std::string_view content, std::string* error)
   return ok;
 }
 }  // namespace d2c
-std::string HTMLExporter::ToD2CHTML(PAGXDocument& doc, const std::string& dir, HTMLOutputMode mode,
-                                    const HTMLD2COptions& options, HTMLD2CReport* report,
-                                    std::string* error) {
+std::string HTMLExporter::ToHTML(PAGXDocument& doc, const std::string& dir, HTMLOutputMode mode,
+                                 const HTMLExportRequest& options, HTMLD2CReport* report,
+                                 std::string* error) {
   Session session{doc, options, report, error};
-  if (!session.open(doc, true)) return {};
+  if (!session.open(true)) return {};
   HTMLWriterContext ctx;
   if (!DiskContext(ctx, dir, error)) return {};
   HTMLD2CFrameReport stats;
@@ -167,12 +182,12 @@ std::string HTMLExporter::ToD2CHTML(PAGXDocument& doc, const std::string& dir, H
   if (!html.empty()) session.completed(std::move(stats));
   return html;
 }
-bool HTMLExporter::ToD2CFiles(PAGXDocument& doc, const std::string& filePath,
-                              const HTMLD2COptions& options, std::vector<std::string>* writtenFiles,
-                              HTMLD2CReport* report, std::string* error) {
+static bool WriteFiles(PAGXDocument& doc, const std::string& filePath,
+                       const HTMLExportRequest& options, std::vector<std::string>* writtenFiles,
+                       HTMLD2CReport* report, std::string* error, bool single) {
   if (writtenFiles) writtenFiles->clear();
   Session session{doc, options, report, error};
-  if (!session.open(doc, false)) return false;
+  if (!session.open(single)) return false;
   fs::path requested(filePath);
   if (requested.stem().empty() || requested.filename() == "." || requested.filename() == "..")
     return Fail(error, "output needs a filename");
@@ -193,17 +208,21 @@ bool HTMLExporter::ToD2CFiles(PAGXDocument& doc, const std::string& filePath,
   }
   return true;
 }
-std::shared_ptr<Data> HTMLExporter::ToD2CData(PAGXDocument& doc, const HTMLD2COptions& options,
-                                              HTMLD2CReport* report, std::string* error) {
+std::shared_ptr<Data> HTMLExporter::ToData(PAGXDocument& doc, const HTMLExportRequest& options,
+                                           HTMLD2CReport* report, std::string* error) {
 #if defined(PAG_BUILD_HTML) || defined(PAG_BUILD_PPT)
   Session session{doc, options, report, error};
-  if (!session.open(doc, true)) return nullptr;
+  if (!session.open(true)) return nullptr;
   MemZipWriter zip;
   HTMLWriterContext ctx;
   ctx.zipWriter = &zip;
   ctx.staticImgUrlPrefix = "assets/";
   HTMLD2CFrameReport stats;
   auto html = session.render(session.frames.front(), HTMLOutputMode::FullDocument, ctx, stats);
+  if (!ctx.zipWriteError.empty()) {
+    Fail(error, "failed to write resource into archive: " + ctx.zipWriteError);
+    return nullptr;
+  }
   if (html.empty() || !zip.write("index.html", html.data(), html.size(), error)) return nullptr;
   auto data = zip.finish(error);
   if (data) session.completed(std::move(stats));
@@ -215,5 +234,63 @@ std::shared_ptr<Data> HTMLExporter::ToD2CData(PAGXDocument& doc, const HTMLD2COp
   Fail(error, "HTML ZIP export requires PAG_BUILD_HTML or PAG_BUILD_PPT");
   return nullptr;
 #endif
+}
+
+HTMLExportRequest HTMLExportRequest::D2C(const HTMLD2COptions& options) {
+  HTMLExportRequest request;
+  static_cast<HTMLD2COptions&>(request) = options;
+  request.graphics = HTMLGraphicsMode::Handoff;
+  request.artboards = true;
+  return request;
+}
+
+bool HTMLExporter::ToFile(PAGXDocument& doc, const std::string& path,
+                          const HTMLExportRequest& request, HTMLD2CReport* report,
+                          std::string* error) {
+  return WriteFiles(doc, path, request, nullptr, report, error, true);
+}
+
+bool HTMLExporter::ToFiles(PAGXDocument& doc, const std::string& path,
+                           const HTMLExportRequest& request, std::vector<std::string>* written,
+                           HTMLD2CReport* report, std::string* error) {
+  return WriteFiles(doc, path, request, written, report, error, false);
+}
+
+std::string HTMLExporter::ToHTML(PAGXDocument& doc, const std::string& dir, HTMLOutputMode mode,
+                                 const Options& options, std::string* error) {
+  HTMLExportRequest request;
+  request.rendering = options;
+  return ToHTML(doc, dir, mode, request, nullptr, error);
+}
+
+bool HTMLExporter::ToFile(PAGXDocument& doc, const std::string& path, const Options& options,
+                          std::string* error) {
+  HTMLExportRequest request;
+  request.rendering = options;
+  return ToFile(doc, path, request, nullptr, error);
+}
+
+std::shared_ptr<Data> HTMLExporter::ToData(PAGXDocument& doc, const Options& options,
+                                           std::string* error) {
+  HTMLExportRequest request;
+  request.rendering = options;
+  return ToData(doc, request, nullptr, error);
+}
+
+std::string HTMLExporter::ToD2CHTML(PAGXDocument& doc, const std::string& dir, HTMLOutputMode mode,
+                                    const HTMLD2COptions& options, HTMLD2CReport* report,
+                                    std::string* error) {
+  return ToHTML(doc, dir, mode, HTMLExportRequest::D2C(options), report, error);
+}
+
+bool HTMLExporter::ToD2CFiles(PAGXDocument& doc, const std::string& path,
+                              const HTMLD2COptions& options, std::vector<std::string>* written,
+                              HTMLD2CReport* report, std::string* error) {
+  return ToFiles(doc, path, HTMLExportRequest::D2C(options), written, report, error);
+}
+
+std::shared_ptr<Data> HTMLExporter::ToD2CData(PAGXDocument& doc, const HTMLD2COptions& options,
+                                              HTMLD2CReport* report, std::string* error) {
+  return ToData(doc, HTMLExportRequest::D2C(options), report, error);
 }
 }  // namespace pagx

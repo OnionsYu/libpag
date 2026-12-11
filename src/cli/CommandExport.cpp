@@ -52,6 +52,8 @@ struct ExportOptions {
   std::string htmlProfile = {};
   HTMLD2COptions d2c = {};
   bool htmlReport = false;
+  bool htmlOptionsUsed = false;
+  bool htmlArtboards = false;
   std::string firstD2COption = {};
   int svgIndent = 2;
   bool svgNoXmlDeclaration = false;
@@ -110,6 +112,7 @@ constexpr const char* kSVGUsage = R"(SVG options:
 
 constexpr const char* kHTMLUsage = R"(HTML options:
   --html-profile <profile>    fidelity (default) or d2c (editable responsive HTML)
+  --html-artboards             Export one HTML document per discovered artboard
   --html-frame <name>         Select matching design frames by exact name
   --html-frame-index <n>      Select one frame by its one-based scene index
   --html-fit <mode>           auto (default), rem, vw, scale, zoom or none
@@ -296,8 +299,13 @@ static int ParseVideoOption(int argc, char* argv[], int* index, ExportOptions* o
 static bool ParseHTMLOption(int argc, char* argv[], int& i, ExportOptions& options) {
   const std::string arg = argv[i];
   auto& d = options.d2c;
-  if (arg != "--html-profile" && options.firstD2COption.empty()) options.firstD2COption = arg;
-  if (arg == "--html-no-cull") d.cullOccluded = false;
+  options.htmlOptionsUsed = true;
+  if (arg != "--html-profile" && arg != "--html-frame" && arg != "--html-frame-index" &&
+      arg != "--html-artboards" && arg != "--html-report" && options.firstD2COption.empty()) {
+    options.firstD2COption = arg;
+  }
+  if (arg == "--html-artboards") options.htmlArtboards = true;
+  else if (arg == "--html-no-cull") d.cullOccluded = false;
   else if (arg == "--html-keep-decor")
     d.keepDecor = true;
   else if (arg == "--html-svg-icons")
@@ -360,8 +368,7 @@ static int ResolveExportOptions(ExportOptions* options) {
     return 1;
   }
   auto* videoFormat = FindVideoFormat(options->format);
-  if ((!options->htmlProfile.empty() || !options->firstD2COption.empty()) &&
-      options->format != "html") {
+  if (options->htmlOptionsUsed && options->format != "html") {
     std::cerr << "pagx export: HTML options require --format html\n";
     return 1;
   }
@@ -674,52 +681,52 @@ static int ExportToHTML(const ExportOptions& options) {
   }
 
   std::string errorMsg;
+  HTMLExportRequest request;
   if (options.htmlProfile == "d2c") {
-    HTMLD2CReport report;
-    std::vector<std::string> written;
-    bool ok = HTMLExporter::ToD2CFiles(*document, options.outputFile, options.d2c, &written,
-                                       options.htmlReport ? &report : nullptr, &errorMsg);
-    for (auto& file : written) std::cout << "pagx export: wrote " << file << "\n";
-    if (options.htmlReport) {
-      std::cout << "positioning-conflicts=" << report.positioningConflicts
-                << " occluded=" << report.occluded << "\n";
-      for (auto& f : report.frames) {
-        const char* fit = "none";
-        switch (f.fit) {
-          case HTMLD2CFit::Rem:
-            fit = "rem";
-            break;
-          case HTMLD2CFit::Vw:
-            fit = "vw";
-            break;
-          case HTMLD2CFit::Scale:
-            fit = "scale";
-            break;
-          case HTMLD2CFit::Zoom:
-            fit = "zoom";
-            break;
-          default:
-            break;
-        }
-        std::cout << "frame=" << f.name << " width=" << f.width << " height=" << f.height
-                  << " fit=" << fit << " css=" << f.cssClasses << " placeholders=" << f.placeholders
-                  << " symbols=" << f.svgSymbols << " templates=" << f.templates
-                  << " svg-fallbacks=" << f.svgFallbacks << "\n";
-        for (auto& t : f.tags) std::cout << t.first << '=' << t.second << ' ';
-        std::cout << "\n";
-        for (auto& msg : f.diagnostics) std::cout << "  " << msg << "\n";
+    request = HTMLExportRequest::D2C(options.d2c);
+  } else {
+    request.frameIndex = options.d2c.frameIndex;
+    request.frameName = options.d2c.frameName;
+    request.artboards = options.htmlArtboards;
+  }
+  HTMLD2CReport report;
+  std::vector<std::string> written;
+  bool ok = HTMLExporter::ToFiles(*document, options.outputFile, request, &written,
+                                  options.htmlReport ? &report : nullptr, &errorMsg);
+  for (auto& file : written) std::cout << "pagx export: wrote " << file << "\n";
+  if (options.htmlReport) {
+    std::cout << "positioning-conflicts=" << report.positioningConflicts
+              << " occluded=" << report.occluded << "\n";
+    for (auto& f : report.frames) {
+      const char* fit = "none";
+      switch (f.fit) {
+        case HTMLD2CFit::Rem:
+          fit = "rem";
+          break;
+        case HTMLD2CFit::Vw:
+          fit = "vw";
+          break;
+        case HTMLD2CFit::Scale:
+          fit = "scale";
+          break;
+        case HTMLD2CFit::Zoom:
+          fit = "zoom";
+          break;
+        default:
+          break;
       }
+      std::cout << "frame=" << f.name << " width=" << f.width << " height=" << f.height
+                << " fit=" << fit << " css=" << f.cssClasses << " placeholders=" << f.placeholders
+                << " symbols=" << f.svgSymbols << " templates=" << f.templates
+                << " svg-fallbacks=" << f.svgFallbacks << "\n";
+      for (auto& t : f.tags) std::cout << t.first << '=' << t.second << ' ';
+      std::cout << "\n";
+      for (auto& msg : f.diagnostics) std::cout << "  " << msg << "\n";
     }
-    if (!ok) std::cerr << "pagx export: error: " << errorMsg << "\n";
-    return ok ? 0 : 1;
   }
-  if (!HTMLExporter::ToFile(*document, options.outputFile, {}, &errorMsg)) {
-    std::cerr << "pagx export: error: " << (errorMsg.empty() ? "export failed" : errorMsg) << "\n";
-    return 1;
-  }
+  if (!ok) std::cerr << "pagx export: error: " << errorMsg << "\n";
+  return ok ? 0 : 1;
 
-  std::cout << "pagx export: wrote " << options.outputFile << "\n";
-  return 0;
 }
 
 static int ExportToPPT(const ExportOptions& options) {

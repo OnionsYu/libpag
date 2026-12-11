@@ -171,6 +171,8 @@ void SampleArcLengthLUT(const ArcLengthLUT& lut, float arcLength, Point* outPos,
 
 class HTMLWriterContext {
  public:
+  const Layer* pageRoot = nullptr;
+  Point pageOrigin = {};
   float docWidth = 0;
   float docHeight = 0;
   std::unordered_set<const Composition*> visitedCompositions = {};

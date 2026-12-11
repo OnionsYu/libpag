@@ -2062,7 +2062,8 @@ void HTMLWriter::writeLayer(HTMLBuilder& out, const Layer* layer, float parentAl
     }
   } else {
     style += "position:absolute";
-    auto renderPos = LayerPositionForCSS(layer);
+    auto renderPos = layer == _ctx->pageRoot ? Point{-_ctx->pageOrigin.x, -_ctx->pageOrigin.y}
+                                             : LayerPositionForCSS(layer);
     // If the parent layer's div was shifted to cover Repeater union bounds, child layers need
     // the inverse shift added to their own left/top so they still paint at the correct document
     // position. Consume and clear the offset so it is not applied to grandchild layers.
@@ -2072,7 +2073,7 @@ void HTMLWriter::writeLayer(HTMLBuilder& out, const Layer* layer, float parentAl
       _ctx->childLayerOffsetX = 0;
       _ctx->childLayerOffsetY = 0;
     }
-    std::string transform = LayerTransformCSS(layer);
+    std::string transform = layer == _ctx->pageRoot ? std::string{} : LayerTransformCSS(layer);
     // `positionSet` becomes true after we emit `left/top`. The Repeater branch below may need
     // to shift `renderPos` by the union-bounds offset (uL, uT) so the layer div extends into
     // the negative quadrants of the layer origin (needed for stacking-context clipping like

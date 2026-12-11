@@ -16,19 +16,13 @@
 //
 /////////////////////////////////////////////////////////////////////////////////////////////////
 
-#include "pagx/HTMLExporter.h"
+#include "pagx/html/HTMLPage.h"
 #include <algorithm>
 #include <cctype>
-#include <filesystem>
-#include <fstream>
-#include <iostream>
 #include <string>
 #include "pagx/html/HTMLBuilder.h"
 #include "pagx/html/HTMLStyleExtractor.h"
 #include "pagx/html/HTMLWriter.h"
-#if defined(PAG_BUILD_HTML) || defined(PAG_BUILD_PPT)
-#include "pagx/utils/MemZipWriter.h"
-#endif
 #include "pagx/nodes/Font.h"
 #include "pagx/utils/ExporterUtils.h"
 #include "pagx/utils/StringParser.h"
@@ -205,13 +199,13 @@ bool PrepareHTMLDocument(PAGXDocument& doc) {
   return doc.isLayoutApplied() && !doc.hasUnresolvedImports();
 }
 
-namespace {
-
-std::string BuildHTML(PAGXDocument& doc, HTMLOutputMode mode, const HTMLExporter::Options& options,
-                      HTMLWriterContext& ctx) {
-  if (!PrepareHTMLDocument(doc)) {
-    return {};
-  }
+std::string BuildHTML(PAGXDocument& doc, const d2c::Frame& frame, HTMLOutputMode mode,
+                      const HTMLExportOptions& options, HTMLWriterContext& ctx) {
+  ctx.pageRoot = frame.layer;
+  ctx.pageOrigin = {frame.bounds.x, frame.bounds.y};
+  ctx.docWidth = frame.bounds.width;
+  ctx.docHeight = frame.bounds.height;
+  ctx.rasterScale = std::clamp(options.rasterScale, 0.01f, 4.0f);
 
   // Pre-pass: for every compatible PlusDarker Layer, render a cropped backdrop PNG with the layer
   // temporarily hidden. The resulting base64 data URLs are consumed by writeLayer below to emit an
@@ -260,8 +254,8 @@ std::string BuildHTML(PAGXDocument& doc, HTMLOutputMode mode, const HTMLExporter
   HTMLWriter writer(&defs, &ctx);
 
   // Root div
-  std::string rootStyle = "position:relative;width:" + CssFloatToString(doc.width) +
-                          "px;height:" + CssFloatToString(doc.height) + "px;overflow:hidden";
+  std::string rootStyle = "position:relative;width:" + CssFloatToString(ctx.docWidth) +
+                          "px;height:" + CssFloatToString(ctx.docHeight) + "px;overflow:hidden";
   html.openTag("div");
   html.addAttr("data-pagx-version", "1.0");
   html.addAttr("style", rootStyle);
@@ -270,13 +264,17 @@ std::string BuildHTML(PAGXDocument& doc, HTMLOutputMode mode, const HTMLExporter
   // Render layers into body content
   HTMLBuilder body(1, 4096);
   CollectMaskReferenceLayers(doc, &writer.maskReferenceLayers);
-  for (auto* layer : doc.layers) {
-    // A layer referenced as another layer's mask is a clip shape, not content. Importers keep it
-    // visible for downstream consumers, so the visibility check alone cannot skip it.
-    if (writer.maskReferenceLayers.count(layer) != 0) {
-      continue;
+  if (frame.layer) {
+    writer.writeLayer(body, frame.layer);
+  } else {
+    for (auto* layer : doc.layers) {
+      // A layer referenced as another layer's mask is a clip shape, not content. Importers keep it
+      // visible for downstream consumers, so the visibility check alone cannot skip it.
+      if (writer.maskReferenceLayers.count(layer) != 0) {
+        continue;
+      }
+      writer.writeLayer(body, layer);
     }
-    writer.writeLayer(body, layer);
   }
 
   // Insert @font-face rules for embedded WOFF2 fonts
@@ -313,151 +311,10 @@ std::string BuildHTML(PAGXDocument& doc, HTMLOutputMode mode, const HTMLExporter
   std::string result = nativeHTML;
 
   if (mode == HTMLOutputMode::FullDocument) {
-    result = WrapAsHTMLDocument(result, doc.width, doc.height);
+    result = WrapAsHTMLDocument(result, ctx.docWidth, ctx.docHeight);
   }
 
   return result;
-}
-
-}  // namespace
-
-std::string HTMLExporter::ToHTML(PAGXDocument& doc, const std::string& resourceDir,
-                                 HTMLOutputMode mode, const Options& options,
-                                 std::string* errorMsg) {
-  if (resourceDir.empty()) {
-    if (errorMsg) {
-      *errorMsg = "resourceDir must not be empty.";
-    }
-    std::cerr << "HTMLExporter::ToHTML: resourceDir must not be empty. "
-                 "Use HTMLExporter::ToFile for automatic resource-directory derivation."
-              << std::endl;
-    return {};
-  }
-  if (!std::filesystem::path(resourceDir).is_absolute()) {
-    if (errorMsg) {
-      *errorMsg = "resourceDir must be an absolute path, got '" + resourceDir + "'.";
-    }
-    std::cerr << "HTMLExporter::ToHTML: resourceDir must be an absolute path, got '" << resourceDir
-              << "'." << std::endl;
-    return {};
-  }
-  // Resolve symlinks to prevent path-traversal attacks via symlinked directories.
-  std::error_code canonEc;
-  auto canonicalDir = std::filesystem::weakly_canonical(resourceDir, canonEc);
-  if (canonEc) {
-    if (errorMsg) {
-      *errorMsg = "resourceDir path cannot be resolved: " + canonEc.message();
-    }
-    return {};
-  }
-  // Derive the URL prefix used by <img src=...> from the resource directory's basename. This
-  // assumes the caller will write the returned HTML string to a file located in resourceDir's
-  // parent directory (ToFile enforces this layout automatically).
-  auto resourceDirPath = std::filesystem::path(resourceDir);
-  std::string urlPrefix = resourceDirPath.filename().string();
-  if (!urlPrefix.empty()) {
-    urlPrefix += '/';
-  }
-
-  HTMLWriterContext ctx;
-  ctx.docWidth = doc.width;
-  ctx.docHeight = doc.height;
-  ctx.staticImgDir = resourceDir;
-  ctx.staticImgUrlPrefix = urlPrefix;
-  ctx.rasterScale = std::clamp(options.rasterScale, 0.01f, 4.0f);
-
-  return BuildHTML(doc, mode, options, ctx);
-}
-
-bool HTMLExporter::ToFile(PAGXDocument& document, const std::string& filePath,
-                          const Options& options, std::string* errorMsg) {
-  // Derive the resource directory as a sibling of the HTML file named after its stem:
-  // "/tmp/abc.html" → resourceDir = "/tmp/abc".
-  auto htmlPath = std::filesystem::absolute(std::filesystem::path(filePath));
-  auto stem = htmlPath.stem().string();
-  if (stem.empty()) {
-    if (errorMsg) {
-      *errorMsg = "filePath must have a non-empty stem: " + filePath;
-    }
-    std::cerr << "HTMLExporter::ToFile: filePath must have a non-empty stem: " << filePath
-              << std::endl;
-    return false;
-  }
-  auto parentDir = htmlPath.parent_path();
-  auto resourceDir = parentDir / stem;
-
-  // ToFile always produces a full HTML document (standalone file needs DOCTYPE).
-  auto html =
-      ToHTML(document, resourceDir.string(), HTMLOutputMode::FullDocument, options, errorMsg);
-  if (html.empty()) {
-    if (errorMsg && errorMsg->empty()) {
-      *errorMsg = "document produced no HTML output.";
-    }
-    return false;
-  }
-  if (!parentDir.empty() && !std::filesystem::exists(parentDir)) {
-    std::error_code ec = {};
-    std::filesystem::create_directories(parentDir, ec);
-    if (ec) {
-      if (errorMsg) {
-        *errorMsg = "failed to create directory: " + parentDir.string();
-      }
-      return false;
-    }
-  }
-  std::ofstream file(filePath, std::ios::binary);
-  if (!file) {
-    if (errorMsg) {
-      *errorMsg = "failed to write file: " + filePath;
-    }
-    return false;
-  }
-  file.write(html.data(), static_cast<std::streamsize>(html.size()));
-  if (!file.good()) {
-    if (errorMsg) {
-      *errorMsg = "write error after opening file: " + filePath;
-    }
-    return false;
-  }
-  return true;
-}
-
-std::shared_ptr<Data> HTMLExporter::ToData(PAGXDocument& document, const Options& options,
-                                           std::string* errorMsg) {
-#if defined(PAG_BUILD_HTML) || defined(PAG_BUILD_PPT)
-  MemZipWriter zipWriter;
-  HTMLWriterContext ctx;
-  ctx.docWidth = document.width;
-  ctx.docHeight = document.height;
-  ctx.zipWriter = &zipWriter;
-  ctx.staticImgUrlPrefix = "assets/";
-  ctx.rasterScale = std::clamp(options.rasterScale, 0.01f, 4.0f);
-
-  auto html = BuildHTML(document, HTMLOutputMode::FullDocument, options, ctx);
-  if (html.empty()) {
-    if (errorMsg && errorMsg->empty()) {
-      *errorMsg = "document produced no HTML output.";
-    }
-    return nullptr;
-  }
-  if (!ctx.zipWriteError.empty()) {
-    if (errorMsg) {
-      *errorMsg = "failed to write resource into archive: " + ctx.zipWriteError;
-    }
-    return nullptr;
-  }
-  if (!zipWriter.write("index.html", html.data(), html.size(), errorMsg)) {
-    return nullptr;
-  }
-  return zipWriter.finish(errorMsg);
-#else
-  (void)document;
-  (void)options;
-  if (errorMsg) {
-    *errorMsg = "HTML ZIP export requires PAG_BUILD_HTML or PAG_BUILD_PPT.";
-  }
-  return nullptr;
-#endif
 }
 
 }  // namespace pagx

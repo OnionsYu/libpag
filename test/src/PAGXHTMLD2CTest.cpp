@@ -54,6 +54,33 @@ CLI_TEST(PAGXHTMLD2CTest, SelectSceneFramesInOrder) {
   EXPECT_EQ(converter.frames(nullptr).front().name, "Board:A");
 }
 
+CLI_TEST(PAGXHTMLD2CTest, RenderOneArtboardAtItsLocalOrigin) {
+  auto doc = pagx::PAGXImporter::FromXML(R"(<pagx width="1200" height="900">
+    <Layer id="board" name="Board" data-node-type="15" width="100" height="60"
+           matrix="1,0,0,1,900,700">
+      <Rectangle size="100,60" position="50,30"/><Fill color="#123456"/>
+      <Layer name="Inside"><Text text="One"/></Layer>
+    </Layer>
+    <Layer id="other" name="Other" data-node-type="15" width="120" height="90"/>
+    </pagx>)");
+  ASSERT_TRUE(doc);
+  pagx::HTMLExportRequest request;
+  request.frameName = "Board";
+  request.rendering.extractStyleSheet = false;
+  pagx::HTMLD2CReport report;
+  std::string error;
+  auto html = pagx::HTMLExporter::ToHTML(*doc, ProjectPath::Absolute("test/out/HTMLBoard"),
+      pagx::HTMLOutputMode::Fragment, request, &report, &error);
+  ASSERT_FALSE(html.empty()) << error;
+  ASSERT_EQ(report.frames.size(), 1u);
+  EXPECT_EQ(report.frames.front().sourceId, "board");
+  EXPECT_EQ(report.frames.front().width, 100);
+  EXPECT_NE(html.find("width:100px;height:60px"), std::string::npos);
+  EXPECT_NE(html.find("data-name=\"Inside\""), std::string::npos);
+  EXPECT_NE(html.find("#123456"), std::string::npos);
+  EXPECT_EQ(html.find("900px"), std::string::npos);
+  EXPECT_EQ(html.find("data-name=\"Other\""), std::string::npos);
+}
 CLI_TEST(PAGXHTMLD2CTest, PlainDocumentUsesWholeCanvas) {
   auto doc = pagx::PAGXImporter::FromXML(R"(<pagx width="840" height="400">
     <Layer><Text text="hello"/></Layer><Layer><Rectangle size="8,4"/><Fill color="#123456"/></Layer></pagx>)");

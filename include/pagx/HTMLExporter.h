@@ -72,6 +72,22 @@ struct HTMLExportOptions {
   bool extractStyleSheet = true;
 };
 
+enum class HTMLGraphicsMode { Render, Handoff };
+
+/** A composable HTML request. The original Options and HTMLD2COptions retain their ABI. */
+struct HTMLExportRequest : HTMLD2COptions {
+  HTMLExportOptions rendering = {};
+  HTMLGraphicsMode graphics = HTMLGraphicsMode::Render;
+  bool artboards = false;
+
+  HTMLExportRequest() {
+    fit = HTMLD2CFit::None;
+    cullOccluded = false;
+  }
+
+  static HTMLExportRequest D2C(const HTMLD2COptions& options = {});
+};
+
 /**
  * HTMLExporter converts a PAGXDocument into HTML/CSS/SVG format.
  * The output is a standalone HTML fragment that renders the PAGX content visually
@@ -186,6 +202,18 @@ class HTMLExporter {
    */
   static std::shared_ptr<Data> ToData(PAGXDocument& document, const Options& options = {},
                                       std::string* errorMsg = nullptr);
+
+  /// Single-page requests reject ambiguous frame selections. ToFiles publishes matches in scene order.
+  static std::string ToHTML(PAGXDocument& document, const std::string& resourceDir,
+                            HTMLOutputMode mode, const HTMLExportRequest& request,
+                            HTMLD2CReport* report, std::string* errorMsg);
+  static bool ToFile(PAGXDocument& document, const std::string& filePath,
+                     const HTMLExportRequest& request, HTMLD2CReport* report, std::string* errorMsg);
+  static bool ToFiles(PAGXDocument& document, const std::string& filePath,
+                      const HTMLExportRequest& request, std::vector<std::string>* writtenFiles,
+                      HTMLD2CReport* report, std::string* errorMsg);
+  static std::shared_ptr<Data> ToData(PAGXDocument& document, const HTMLExportRequest& request,
+                                      HTMLD2CReport* report, std::string* errorMsg);
 
   /// Generates editable, responsive HTML for one design frame. resourceDir must be absolute.
   static std::string ToD2CHTML(PAGXDocument& document, const std::string& resourceDir,
