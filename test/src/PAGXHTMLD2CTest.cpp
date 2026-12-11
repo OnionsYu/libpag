@@ -31,6 +31,7 @@
 #include "pagx/nodes/Text.h"
 #include "pagx/nodes/TextBox.h"
 #include "pagx/nodes/ViewModel.h"
+#include "pagx/utils/Base64.h"
 #include "pagx/utils/StringParser.h"
 #include "pagx/xml/XMLDOM.h"
 #include "tgfx/core/ImageCodec.h"
@@ -517,6 +518,86 @@ CLI_TEST(PAGXHTMLD2CTest, LocalAssetAndFailedPublication) {
   EXPECT_FALSE(error.empty());
   EXPECT_TRUE(report.frames.empty());
 }
+CLI_TEST(PAGXHTMLD2CTest, HandoffUsesTheSameLocalImageOnDiskAndInZip) {
+  namespace fs = std::filesystem;
+  fs::path dir = ProjectPath::Absolute("test/out/LocalHandoff");
+  fs::create_directories(dir / "source");
+  const std::string xml = R"(<pagx width="100" height="80"><Resources>
+    <Image id="photo" source="photo.png"/></Resources><Layer id="photoLayer" width="80" height="64">
+    <Rectangle size="80,64"/><Fill><ImagePattern image="@photo"/></Fill></Layer></pagx>)";
+  auto memory = pagx::PAGXImporter::FromXML(xml);
+  ASSERT_TRUE(memory);
+  auto png = MakeTestPNGImage(memory.get())->data;
+  const std::string bytes(reinterpret_cast<const char*>(png->bytes()), png->size());
+  std::ofstream(dir / "source/photo.png", std::ios::binary).write(bytes.data(), bytes.size());
+  auto input = dir / "source/page.pagx";
+  std::ofstream(input) << xml;
+  auto file = pagx::PAGXImporter::FromFile(fs::relative(input).string());
+  ASSERT_TRUE(file);
+  for (auto* document : {file.get(), memory.get()}) {
+    for (bool preset : {false, true}) {
+      auto options = preset ? pagx::HTMLExportRequest::D2C() : pagx::HTMLExportRequest{};
+      options.graphics = pagx::HTMLGraphicsMode::Handoff;
+      // FromFile already qualified the source path. In-memory inputs need their base directory.
+      if (document == memory.get() || preset) options.sourceDirectory = (dir / "source").string();
+      pagx::HTMLD2CReport report;
+      std::string error;
+      auto html = pagx::HTMLExporter::ToHTML(*document, (dir / "assets").string(),
+          pagx::HTMLOutputMode::FullDocument, options, &report, &error);
+      ASSERT_FALSE(html.empty()) << error;
+      ASSERT_EQ(report.frames.front().placeholders, 0u);
+      auto at = html.find("assets/");
+      ASSERT_NE(at, std::string::npos);
+      auto end = html.find_first_of("\")", at);
+      ASSERT_NE(end, std::string::npos);
+      std::ifstream asset(dir / html.substr(at, end - at), std::ios::binary);
+      EXPECT_EQ(std::string(std::istreambuf_iterator<char>(asset), {}), bytes);
+      auto zip = pagx::HTMLExporter::ToData(*document, options, &report, &error);
+      ASSERT_TRUE(zip) << error;
+      std::unordered_map<std::string, std::string> entries;
+      ASSERT_TRUE(ExtractZipEntries(zip.get(), &entries, &error));
+      ASSERT_EQ(entries.size(), 2u);
+      for (const auto& [name, contents] : entries) {
+        if (name == "index.html") continue;
+        EXPECT_EQ(contents, bytes);
+        EXPECT_NE(entries.at("index.html").find(name), std::string::npos);
+      }
+      EXPECT_FALSE(document->findNode<pagx::Image>("photo")->data);
+    }
+  }
+}
+
+CLI_TEST(PAGXHTMLD2CTest, HandoffKeepsSlotsForMissingInvalidAndCompositedImages) {
+  auto doc = pagx::PAGXImporter::FromXML(R"(<pagx width="100" height="40"><Resources>
+    <Image id="good"/><Image id="bad"/><Image id="missing" source="hash:abcdef"/></Resources>
+    <Layer id="plain"><Rectangle size="20,20"/><Fill><ImagePattern image="@good"/></Fill></Layer>
+    <Layer id="effect" x="20"><Rectangle size="20,20"/><Fill><ImagePattern image="@good"/></Fill>
+      <BlurFilter blurX="2" blurY="2"/></Layer>
+    <Layer id="invalid" x="40"><Rectangle size="20,20"/><Fill><ImagePattern image="@bad"/></Fill></Layer>
+    <Layer id="absent" x="60"><Rectangle size="20,20"/><Fill><ImagePattern image="@missing"/></Fill></Layer></pagx>)");
+  ASSERT_TRUE(doc);
+  auto png = MakeTestPNGImage(doc.get())->data;
+  auto* good = doc->findNode<pagx::Image>("good");
+  good->filePath = "data:image/png;base64," + pagx::Base64Encode(png->bytes(), png->size());
+  doc->findNode<pagx::Image>("bad")->data = pagx::Data::MakeWithCopy("bad", 3);
+  for (bool preset : {false, true}) {
+    auto options = preset ? pagx::HTMLExportRequest::D2C() : pagx::HTMLExportRequest{};
+    options.graphics = pagx::HTMLGraphicsMode::Handoff;
+    pagx::HTMLD2CReport report;
+    std::string error;
+    auto zip = pagx::HTMLExporter::ToData(*doc, options, &report, &error);
+    ASSERT_TRUE(zip) << error;
+    ASSERT_EQ(report.frames.front().placeholders, 3u);
+    std::unordered_map<std::string, std::string> entries;
+    ASSERT_TRUE(ExtractZipEntries(zip.get(), &entries, &error));
+    ASSERT_EQ(entries.size(), 2u);
+    for (const auto& [name, contents] : entries)
+      if (name != "index.html")
+        EXPECT_EQ(contents, std::string(reinterpret_cast<const char*>(png->bytes()), png->size()));
+    EXPECT_FALSE(good->data);
+  }
+}
+
 CLI_TEST(PAGXHTMLD2CTest, ExportCommandDispatchAndValidation) {
   namespace fs = std::filesystem;
   fs::path dir = ProjectPath::Absolute("test/out/D2CCli");

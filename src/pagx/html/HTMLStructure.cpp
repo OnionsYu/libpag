@@ -17,6 +17,7 @@
 /////////////////////////////////////////////////////////////////////////////////////////////////
 
 #include "pagx/html/HTMLStructure.h"
+#include "pagx/html/HTMLResourceLocator.h"
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -140,7 +141,7 @@ HTMLStructure::HTMLStructure(PAGXDocument& doc, const d2c::Frame& frame, const H
         }
         if (o.controls && n.tag == "button") roles[n.source] = "button";
         if (o.graphics == HTMLGraphicsMode::Handoff && n.kind == d2c::Kind::Placeholder && !n.svg &&
-            !(n.useImageAsset && n.image && n.image->data)) {
+            !(n.useImageAsset && ctx.resources->imageBytes(n.image, &ctx.resourceError))) {
           slots[n.source] = n.largeImage || n.image ? "png" : "svg";
           if (n.image) slotImages[n.source] = n.image->filePath;
         }

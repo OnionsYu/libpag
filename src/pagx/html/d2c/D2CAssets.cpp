@@ -16,50 +16,26 @@
 //
 /////////////////////////////////////////////////////////////////////////////////////////////////
 
-#include <algorithm>
-#include <cctype>
-#include "pagx/html/HTMLWriter.h"
-#include "pagx/html/HTMLResourceLocator.h"
 #include "pagx/html/d2c/D2CEmitter.h"
+#include "pagx/html/HTMLResourceLocator.h"
+#include "pagx/html/HTMLWriter.h"
 #include "pagx/nodes/Image.h"
-#include "pagx/utils/Base64.h"
-#include "pagx/utils/ImageMime.h"
-#include "tgfx/core/Data.h"
 
 namespace pagx::d2c {
-namespace fs = std::filesystem;
 std::string Assets::resolve(const Image* image) {
   if (!image || !error.empty()) return {};
   auto [it, inserted] = images.emplace(image, "");
   if (!inserted) return it->second;
-  auto& url = it->second;
-  if (image->data && !context.resources->supplied(image)) {
-    url = GetImageSrc(image, &context);
-    error = context.zipWriteError;
-    return url;
-  }
-  auto& src = image->filePath;
-  if (src.empty()) return {};
-  auto cached = paths.find(src);
-  if (cached != paths.end()) return url = cached->second;
-  auto write = [&](const uint8_t* bytes, size_t size) {
-    url = context.writeImageAsset(image, bytes, size, &error);
-  };
-  if (image->data) {
-    write(image->data->bytes(), image->data->size());
-  } else if (src.rfind("data:", 0) == 0) {
-    if (auto data = DecodeBase64DataURI(src)) write(data->bytes(), data->size());
+  auto data = context.resources->imageBytes(image, &error);
+  if (!data) return {};
+  if (context.resources->supplied(image)) {
+    auto [asset, first] = externalURLs.try_emplace(data.get());
+    if (first) asset->second = context.writeImageAsset(image, data->bytes(), data->size(), &error);
+    it->second = asset->second;
   } else {
-    auto path = context.resources->pathFor(src);
-    std::error_code ec;
-    if (!path.empty() && fs::is_regular_file(path, ec)) {
-      auto data = tgfx::Data::MakeFromFile(path.string());
-      if (data) write(data->bytes(), data->size());
-      else
-        error = "unable to read image " + path.string();
-    }
+    it->second = GetImageSrc(image, &context);
+    error = context.zipWriteError;
   }
-  paths.emplace(src, url);
-  return url;
+  return it->second;
 }
 }  // namespace pagx::d2c

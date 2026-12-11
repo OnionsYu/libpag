@@ -459,6 +459,7 @@ class PAGXDocument : public Node {
   bool layersByImageFilePathBuilt = false;
 
   friend class PAGXImporter;
+  friend class HTMLResourceLocator;
   friend class PAGXExporter;
   friend class TextLayoutContext;
   friend class PAGScene;

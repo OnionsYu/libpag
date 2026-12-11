@@ -37,7 +37,7 @@ class Assets {
  private:
   HTMLWriterContext& context;
   std::map<const Image*, std::string> images = {};
-  std::map<std::string, std::string> paths = {};
+  std::map<const Data*, std::string> externalURLs = {};
 };
 
 class Emitter {

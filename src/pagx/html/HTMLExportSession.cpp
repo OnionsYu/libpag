@@ -58,7 +58,7 @@ struct Session {
     static const std::regex cssURL(R"re(https?://[^\s<>"']+)re");
     if (!options.fontCSS.empty() && !std::regex_match(options.fontCSS, cssURL))
       return Fail(error, "fontCSS must be an HTTP(S) stylesheet URL");
-    resources.prepare();
+    resources.prepare(options.graphics == HTMLGraphicsMode::Handoff);
     if (!document.isLayoutApplied()) document.applyLayout();
     if (!document.isLayoutApplied()) return Fail(error, "document layout failed");
     if (document.hasUnresolvedImports())

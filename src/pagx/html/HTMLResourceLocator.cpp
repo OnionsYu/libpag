@@ -19,8 +19,10 @@
 #include "pagx/html/HTMLResourceLocator.h"
 #include <algorithm>
 #include <set>
+#include <unordered_set>
 #include "pagx/nodes/Image.h"
 #include "pagx/nodes/Layer.h"
+#include "pagx/utils/Base64.h"
 #include "pagx/utils/ImageMime.h"
 #include "tgfx/core/Data.h"
 
@@ -58,7 +60,8 @@ std::string URLSegment(const std::string& value) {
   return out;
 }
 
-fs::path HTMLResourceLocator::pathFor(const std::string& source) {
+fs::path HTMLResourceLocator::pathFor(const std::string& source,
+                                      const std::string& importedDirectory) {
   if (source.rfind("hash:", 0) == 0) {
     auto fragment = source.find('#', 5);
     auto hash = Lower(source.substr(5, fragment == std::string::npos ? fragment : fragment - 5));
@@ -88,19 +91,35 @@ fs::path HTMLResourceLocator::pathFor(const std::string& source) {
     auto it = hashes->find(hash);
     return it == hashes->end() ? fs::path{} : it->second;
   }
-  fs::path path(source);
-  if (path.is_absolute()) return path;
-  if (source.find(':') != std::string::npos || source.find('\\') != std::string::npos ||
+  if (fs::path(source).is_absolute()) return source;
+  // FromFile prefixes relative resource names with the owning document's directory. Validate
+  // the authored name separately: the caller may have opened the document via a relative path.
+  bool qualified = !importedDirectory.empty() && source.rfind(importedDirectory, 0) == 0;
+  auto name = qualified ? source.substr(importedDirectory.size()) : source;
+  fs::path path(name);
+  if (name.find(':') != std::string::npos || name.find('\\') != std::string::npos ||
       std::find(path.begin(), path.end(), fs::path("..")) != path.end())
     return {};
-  return fs::path(options.sourceDirectory) / path;
+  return fs::path(qualified ? importedDirectory : options.sourceDirectory) / path;
 }
 
-void HTMLResourceLocator::prepare() {
-  if (options.assetsDirectory.empty() && options.sourceDirectory.empty()) return;
+std::shared_ptr<Data> HTMLResourceLocator::imageBytes(const Image* image, std::string* error) const {
+  if (!image) return nullptr;
+  if (auto it = unreadable.find(image); it != unreadable.end() && error && error->empty())
+    *error = "unable to read image " + it->second;
+  auto data = image->data;
+  return data && DetectImageMime(data->bytes(), data->size()) ? data : nullptr;
+}
+
+void HTMLResourceLocator::prepare(bool handoff) {
+  if (!handoff && options.assetsDirectory.empty() && options.sourceDirectory.empty()) return;
   std::vector<PAGXDocument*> pending = {&document};
   std::unordered_set<PAGXDocument*> seen;
-  std::map<fs::path, std::shared_ptr<Data>> files;
+  struct File {
+    std::shared_ptr<Data> bytes;
+    bool readFailed = false;
+  };
+  std::map<std::string, File> files;
   while (!pending.empty()) {
     auto* doc = pending.back();
     pending.pop_back();
@@ -113,20 +132,33 @@ void HTMLResourceLocator::prepare() {
       if (node->nodeType() != NodeType::Image) continue;
       auto* image = static_cast<Image*>(node.get());
       if (image->data || image->filePath.empty()) continue;
-      auto path = pathFor(image->filePath);
-      if (path.empty()) continue;
-      auto [entry, inserted] = files.emplace(path, nullptr);
-      if (inserted) {
-        auto data = tgfx::Data::MakeFromFile(path.string());
-        if (data && DetectImageMime(data->bytes(), data->size()))
-          entry->second = Data::MakeWithCopy(data->bytes(), data->size());
+      const auto& source = image->filePath;
+      bool embedded = source.rfind("data:", 0) == 0;
+      auto key =
+          embedded ? source : pathFor(source, doc->sourceDirectory).lexically_normal().string();
+      if (key.empty()) continue;
+      auto [it, inserted] = files.try_emplace(key);
+      auto& file = it->second;
+      if (inserted && embedded) {
+        auto bytes = DecodeBase64DataURI(source);
+        if (bytes && DetectImageMime(bytes->bytes(), bytes->size())) file.bytes = std::move(bytes);
+      } else if (inserted) {
+        std::error_code ec;
+        if (fs::is_regular_file(key, ec)) {
+          auto data = tgfx::Data::MakeFromFile(key);
+          if (!data) file.readFailed = true;
+          else if (DetectImageMime(data->bytes(), data->size()))
+            file.bytes = Data::MakeWithCopy(data->bytes(), data->size());
+        }
       }
-      if (entry->second) {
+      if (file.readFailed) unreadable.emplace(image, key);
+      if (file.bytes) {
         bound.push_back(image);
-        image->data = entry->second;
+        image->data = file.bytes;
       }
     }
   }
+  std::sort(bound.begin(), bound.end(), std::less<const Image*>{});
   if (!bound.empty() && document.isLayoutApplied()) document.applyLayout();
 }
 

@@ -23,7 +23,7 @@
 #include <map>
 #include <optional>
 #include <string_view>
-#include <unordered_set>
+#include <unordered_map>
 #include "pagx/HTMLD2COptions.h"
 #include "pagx/PAGXDocument.h"
 
@@ -41,10 +41,10 @@ class HTMLResourceLocator {
       : document(document), options(options) {
   }
   ~HTMLResourceLocator();
-  void prepare();
-  std::filesystem::path pathFor(const std::string& source);
+  void prepare(bool handoff);
+  std::shared_ptr<Data> imageBytes(const Image* image, std::string* error = nullptr) const;
   bool supplied(const Image* image) const {
-    return std::find(bound.begin(), bound.end(), image) != bound.end();
+    return std::binary_search(bound.begin(), bound.end(), image, std::less<const Image*>{});
   }
 
  private:
@@ -52,5 +52,7 @@ class HTMLResourceLocator {
   const HTMLD2COptions& options;
   std::optional<std::map<std::string, std::filesystem::path>> hashes;
   std::vector<Image*> bound;
+  std::unordered_map<const Image*, std::string> unreadable;
+  std::filesystem::path pathFor(const std::string& source, const std::string& importedDirectory);
 };
 }  // namespace pagx
