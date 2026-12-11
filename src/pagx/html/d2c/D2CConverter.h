@@ -119,6 +119,9 @@ class Converter {
   bool imageSlot(const Layer* layer, const Stats& counts);
   void build(std::vector<D2CNode>& out, const Layer* layer, bool flow, Point offset,
              float parentWidth);
+  void buildContents(D2CNode& node, const Layer* layer, Point offset, bool splitPaint,
+                     bool expandComposition);
+  Style containerPaint(const Layer* layer, const Rect& bounds, bool separatePaint);
   void buildPaintPhase(std::vector<D2CNode>& out, const Layer* layer, LayerPlacement phase,
                        Point offset, float parentWidth);
   D2CNode base(const Layer* layer, Kind kind, bool flow, Point offset);

@@ -132,7 +132,7 @@ HTMLStructure::HTMLStructure(PAGXDocument& doc, const d2c::Frame& frame, const H
     HTMLD2CFrameReport hints;
     auto tree = cv->buildPage(frame, hints);
     std::function<void(const d2c::D2CNode&)> visit = [&](const auto& n) {
-      if (n.source) {
+      if (n.source && !n.partialLayerPaint) {
         if (o.semantics && !n.tag.empty()) roles.try_emplace(n.source, n.tag);
         if (o.controls && n.kind == d2c::Kind::Input) {
           roles[n.source] = "input";

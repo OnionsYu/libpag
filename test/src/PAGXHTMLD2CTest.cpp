@@ -884,6 +884,58 @@ CLI_TEST(PAGXHTMLD2CTest, NativePainterOrder) {
   EXPECT_FALSE(host.paint.count("box-shadow"));
 }
 
+CLI_TEST(PAGXHTMLD2CTest, ArtboardsPaintOwnContentAndSharedCompositionInOrder) {
+  auto doc = pagx::PAGXImporter::FromXML(R"(<pagx width="300" height="100"><Resources>
+    <Composition id="shared" width="100" height="30"><Layer data-node-type="13">
+      <Text text="From composition"/><Fill color="#123456"/></Layer></Composition></Resources>
+    <Layer name="Title board" data-node-type="15" width="100" height="80" x="80" alpha="0.5"
+           composition="@shared"><Text text="Board title"/><Fill color="#BC2301"/>
+      <Layer data-node-type="13" y="40"><Text text="Child label"/></Layer></Layer>
+    <Layer name="Border board" data-node-type="15" width="100" height="80" x="180"
+           composition="@shared"><Rectangle size="100,80"/><Fill color="#ABCDEF"/>
+      <Stroke color="#112233" width="2" placement="foreground"/>
+      <Layer data-node-type="13" y="40"><Text text="Other child"/></Layer></Layer></pagx>)");
+  ASSERT_TRUE(doc);
+  doc->applyLayout();
+  pagx::HTMLD2COptions options;
+  Converter converter(*doc, options);
+  auto frames = converter.frames(nullptr);
+  ASSERT_EQ(frames.size(), 2u);
+  pagx::HTMLD2CFrameReport report;
+  auto title = converter.buildPage(frames[0], report);
+  ASSERT_EQ(title.children.size(), 3u);
+  EXPECT_EQ(title.opacity, 0.5f);
+  EXPECT_EQ(title.children[0].plainText(), "Board title");
+  EXPECT_EQ(title.children[0].opacity, 1.f);
+  EXPECT_EQ(title.children[0].source, frames[0].layer);
+  EXPECT_EQ(title.children[1].plainText(), "From composition");
+  EXPECT_EQ(title.children[1].instances, std::vector<const pagx::Layer*>{frames[0].layer});
+  EXPECT_EQ(title.children[2].plainText(), "Child label");
+  auto border = converter.buildPage(frames[1], report);
+  ASSERT_EQ(border.children.size(), 4u);
+  EXPECT_EQ(border.children[0].paint.at("background"), "#ABCDEF");
+  EXPECT_EQ(border.children[1].plainText(), "From composition");
+  EXPECT_EQ(border.children[1].instances, std::vector<const pagx::Layer*>{frames[1].layer});
+  EXPECT_EQ(border.children[2].plainText(), "Other child");
+  EXPECT_TRUE(border.children[3].paint.count("box-shadow"));
+  EXPECT_TRUE(border.paint.empty());
+}
+
+CLI_TEST(PAGXHTMLD2CTest, ArtboardImageSlotKeepsOtherLayerContent) {
+  auto doc = pagx::PAGXImporter::FromXML(R"(<pagx width="100" height="100"><Resources>
+    <Image id="image" source="hash:123456"/></Resources>
+    <Layer name="Board" data-node-type="15" width="100" height="100">
+      <Rectangle size="100,100"/><Fill><ImagePattern image="@image"/></Fill>
+      <Layer data-node-type="13"><Text text="Caption"/><Fill color="#123456"/></Layer></Layer></pagx>)");
+  ASSERT_TRUE(doc);
+  pagx::HTMLExportRequest request;
+  request.frameName = "Board";
+  request.graphics = pagx::HTMLGraphicsMode::Handoff;
+  auto html = pagx::HTMLExporter::ToHTML(*doc, ProjectPath::Absolute("test/out/BoardWithCaption"),
+      pagx::HTMLOutputMode::FullDocument, request, nullptr, nullptr);
+  EXPECT_NE(html.find(">Caption<"), std::string::npos);
+}
+
 CLI_TEST(PAGXHTMLD2CTest, CompoundGeometryAndParentPainters) {
   auto doc = pagx::PAGXImporter::FromXML(
       R"(<pagx width="120" height="40">

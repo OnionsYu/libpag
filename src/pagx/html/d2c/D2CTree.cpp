@@ -212,10 +212,11 @@ D2CNode Converter::base(const Layer* l, Kind kind, bool flow, Point offset) {
 Stats Converter::stats(const Layer* l) {
   if (!visible(l)) return {};
   if (auto it = statistics.find(l); it != statistics.end()) return it->second;
+  statistics.emplace(l, Stats{});  // A recursive composition contributes no additional text.
   Stats st;
   float fs = TextSize(l->contents);
   if (Metadata(l, "node-type") == "13" || First<TextBox>(l->contents, NodeType::TextBox) ||
-      (!design && fs > 0)) {
+      fs > 0) {
     st.text = 1;
     st.font = fs;
   } else {
@@ -238,7 +239,14 @@ Stats Converter::stats(const Layer* l) {
       st.font = std::max(st.font, s.font);
     }
   }
-  statistics.emplace(l, st);
+  if (l->composition) {
+    for (auto* child : l->composition->layers) {
+      auto referenced = stats(child);
+      st.text += referenced.text;
+      st.font = std::max(st.font, referenced.font);
+    }
+  }
+  statistics[l] = st;
   return st;
 }
 
@@ -423,7 +431,10 @@ void Converter::buildPaintPhase(std::vector<D2CNode>& out, const Layer* l, Layer
   view->contents = std::move(selected);
   auto first = out.size();
   build(out, view, false, offset, parentWidth);
-  for (size_t i = first; i < out.size(); ++i) out[i].source = l;
+  for (size_t i = first; i < out.size(); ++i) {
+    out[i].source = l;
+    out[i].partialLayerPaint = l->composition || !l->children.empty();
+  }
 }
 void Converter::build(std::vector<D2CNode>& out, const Layer* l, bool flow, Point offset,
                       float pw) {
@@ -460,11 +471,16 @@ void Converter::build(std::vector<D2CNode>& out, const Layer* l, bool flow, Poin
   auto ownText = TextSize(l->contents) > 0;
   bool pureText = Metadata(l, "node-type") == "13" ||
                   First<TextBox>(l->contents, NodeType::TextBox) ||
-                  (!design && ownText && !FirstGeometry(l));
+                  (ownText && !FirstGeometry(l));
   if (pureText && l->children.empty() && !l->composition && textNode(n, l, pw)) {
     out.push_back(std::move(n));
     return;
   }
+  auto counts = stats(l);
+  const bool expandComposition = l->composition && !l->composition->layers.empty() &&
+                                 (!design || counts.text || !ex.children.empty());
+  const bool splitPaint = !l->contents.empty() && (expandComposition || !ex.children.empty()) &&
+                          (!design || ownText || HasForegroundPainter(l->contents) || expandComposition);
   if (l->mask && Translation(m) && Translation(placement(l->mask)) && !ex.children.empty()) {
     auto mask = parentBounds(l->mask);
     if (mask.width >= 1 && mask.height >= 1) {
@@ -474,9 +490,7 @@ void Converter::build(std::vector<D2CNode>& out, const Layer* l, bool flow, Poin
       for (auto key : {"border-radius", "clip-path"})
         if (paintMask.count(key)) n.paint[key] = paintMask[key];
       if (ex.layout) n.layout = ReadLayout(ex.layout);
-      for (auto c : ex.children)
-        build(n.children, c.layer, c.inLayout && FlowItem(c.layer), {m.tx - mask.x, m.ty - mask.y},
-              n.box.width);
+      buildContents(n, l, {m.tx - mask.x, m.ty - mask.y}, splitPaint, expandComposition);
       n.flowText = HasFlowText(n);
       if (!n.children.empty()) {
         out.push_back(std::move(n));
@@ -484,14 +498,11 @@ void Converter::build(std::vector<D2CNode>& out, const Layer* l, bool flow, Poin
       }
     }
   }
-  auto counts = stats(l);
-  const bool expandComposition = !design && l->composition && !l->composition->layers.empty();
-  bool splitPaint = !design && !l->contents.empty() && (expandComposition || !ex.children.empty());
   bool layoutSlots =
       ex.layout && std::any_of(ex.children.begin(), ex.children.end(), [&](Child child) {
         return child.inLayout && !visible(child.layer);
       });
-  if (!counts.text && !expandComposition && !layoutSlots) {
+  if (!counts.text && !expandComposition && !layoutSlots && !splitPaint) {
     auto icons = std::count_if(ex.children.begin(), ex.children.end(),
                                [](auto c) { return c.inLayout && FlowItem(c.layer); });
     bool panel =
@@ -502,7 +513,7 @@ void Converter::build(std::vector<D2CNode>& out, const Layer* l, bool flow, Poin
       return;
     }
   }
-  if (!ex.layout && counts.graphics >= 20 &&
+  if (!splitPaint && !expandComposition && !ex.layout && counts.graphics >= 20 &&
       (counts.font <= 12 || counts.graphics >= 6 * std::max<size_t>(counts.text, 1)) &&
       paint(l, {0, 0, 1, 1}, false).empty() && !hasPanel(l, r.width * r.height / 2)) {
     n.kind = Kind::Placeholder;
@@ -511,18 +522,7 @@ void Converter::build(std::vector<D2CNode>& out, const Layer* l, bool flow, Poin
     out.push_back(std::move(n));
     return;
   }
-  if (splitPaint || expandComposition) {
-    // The painted children carry their own fills and strokes. Apply layer effects once to the group.
-    if (!l->styles.empty() || !l->filters.empty()) {
-      if (!paintScopes) paintScopes = PAGXDocument::Make(1, 1);
-      auto* shell = paintScopes->makeNode<Layer>();
-      shell->styles = l->styles;
-      shell->filters = l->filters;
-      n.paint = paint(shell, r, false);
-    }
-  } else {
-    n.paint = paint(l, r, false);
-  }
+  n.paint = containerPaint(l, r, splitPaint || expandComposition);
   auto clipBounds = l->hasScrollRect ? l->scrollRect : r;
   if (ex.clip) {
     for (auto child : ex.children)
@@ -558,6 +558,17 @@ void Converter::build(std::vector<D2CNode>& out, const Layer* l, bool flow, Poin
     m.ty += offset.y;
     n.transform = MatrixCSS(m);
   }
+  buildContents(n, l, childOffset, splitPaint, expandComposition);
+  if (n.children.empty() && n.paint.empty()) return;
+  n.flowText = HasFlowText(n);
+  if (staticLayout && !n.layout && !splitPaint && !expandComposition)
+    Flowify(n, false, *diagnostics);
+  n.fits = Fits(n);
+  out.push_back(Collapse(std::move(n)));
+}
+
+void Converter::buildContents(D2CNode& n, const Layer* l, Point childOffset, bool splitPaint,
+                              bool expandComposition) {
   if (splitPaint)
     buildPaintPhase(n.children, l, LayerPlacement::Background, childOffset, n.box.width);
   if (expandComposition) {
@@ -566,7 +577,8 @@ void Converter::build(std::vector<D2CNode>& out, const Layer* l, bool flow, Poin
     for (auto* c : l->composition->layers) build(n.children, c, false, childOffset, n.box.width);
     instances.pop_back();
   }
-  if (ownText && !splitPaint) {
+  if (!splitPaint && TextSize(l->contents) > 0) {
+    auto r = localBounds(l);
     auto t = base(l, Kind::Text, false, {});
     t.box = {0, 0, r.width, r.height};
     t.component.clear();
@@ -574,6 +586,7 @@ void Converter::build(std::vector<D2CNode>& out, const Layer* l, bool flow, Poin
     t.opacity = 1;
     if (textNode(t, l, n.box.width)) n.children.push_back(std::move(t));
   }
+  const auto& ex = expand(l);
   auto wrapRow = [](Child c) {
     return c.inLayout && FlowItem(c.layer) && c.layer->name.rfind("__wrap_row", 0) == 0 &&
            c.layer->layout == LayoutMode::Horizontal;
@@ -594,15 +607,8 @@ void Converter::build(std::vector<D2CNode>& out, const Layer* l, bool flow, Poin
       build(n.children, c.layer, n.layout && c.inLayout && FlowItem(c.layer), childOffset,
             n.box.width);
   }
-  size_t beforeForeground = n.children.size();
   if (splitPaint)
     buildPaintPhase(n.children, l, LayerPlacement::Foreground, childOffset, n.box.width);
-  if (n.children.empty() && n.paint.empty()) return;
-  n.flowText = HasFlowText(n);
-  if (staticLayout && !n.layout && beforeForeground == n.children.size())
-    Flowify(n, false, *diagnostics);
-  n.fits = Fits(n);
-  out.push_back(Collapse(std::move(n)));
 }
 
 D2CNode Converter::buildPage(const Frame& frame, HTMLD2CFrameReport& report) {
@@ -616,6 +622,7 @@ D2CNode Converter::buildPage(const Frame& frame, HTMLD2CFrameReport& report) {
   page.name = frame.name;
   page.box = {0, 0, frame.bounds.width, frame.bounds.height};
   Point offset = {-frame.bounds.x, -frame.bounds.y};
+  bool canInferLayout = true;
   if (frame.layer) {
     auto* l = frame.layer;
     auto source = base(l, Kind::Box, false, {});
@@ -624,22 +631,25 @@ D2CNode Converter::buildPage(const Frame& frame, HTMLD2CFrameReport& report) {
     page.componentSource = source.componentSource;
     page.componentName = source.componentName;
     page.pageOffset = source.pageOffset;
-    auto& ex = expand(l);
-    page.paint = paint(l, frame.bounds, false);
+    page.opacity = source.opacity;
+    page.blend = source.blend;
+    const auto& ex = expand(l);
     if (ex.layout) page.layout = ReadLayout(ex.layout);
-    for (auto c : ex.children)
-      build(page.children, c.layer, page.layout && c.inLayout && FlowItem(c.layer), offset,
-            page.box.width);
-    if (ex.children.empty() &&
-        (TextSize(l->contents) > 0 || l->composition || FindImage(l->contents))) {
-      auto m = placement(l);
-      build(page.children, l, false, {offset.x - m.tx, offset.y - m.ty}, page.box.width);
-      page.paint.clear();
-    }
+    // A single full-frame fill can be painted on the page itself without becoming a flex item.
+    bool background = l->contents.size() == 2 && l->contents[0]->nodeType() == NodeType::Rectangle &&
+                      static_cast<const Rectangle*>(l->contents[0])->layoutBounds() == frame.bounds &&
+                      l->contents[1]->nodeType() == NodeType::Fill && !FindImage(l->contents) &&
+                      !HasForegroundPainter(l->contents);
+    bool splitPaint = !l->contents.empty() && !background;
+    page.paint = containerPaint(l, frame.bounds, splitPaint || (l->composition && !background));
+    building.insert(l);
+    buildContents(page, l, offset, splitPaint, l->composition != nullptr);
+    building.erase(l);
+    canInferLayout = !splitPaint && !l->composition;
   } else
     for (auto* l : doc.layers) build(page.children, l, false, offset, page.box.width);
   page.flowText = HasFlowText(page);
-  if (staticLayout && !page.layout) Flowify(page, true, report);
+  if (staticLayout && !page.layout && canInferLayout) Flowify(page, true, report);
   Annotate(page);
   diagnostics = nullptr;
   return page;

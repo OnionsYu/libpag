@@ -173,6 +173,43 @@ std::string ShadowValue(const Shadow* s) {
   return Pixels(s->offsetX) + " " + Pixels(s->offsetY) + " " +
          Pixels(2 * BlurRadius(s->blurX, s->blurY)) + " " + color;
 }
+void AddLayerEffects(Style& css, const Layer* l, const Layer* src, std::string shadows) {
+  std::string filters;
+  for (auto* layer : {l, src}) {
+    for (auto* e : layer->styles) {
+      if (e->nodeType() == NodeType::DropShadowStyle)
+        Append(shadows, ShadowValue(static_cast<const DropShadowStyle*>(e)));
+      if (e->nodeType() == NodeType::InnerShadowStyle) {
+        auto value = ShadowValue(static_cast<const InnerShadowStyle*>(e));
+        if (!value.empty()) Append(shadows, "inset " + value);
+      }
+      if (e->nodeType() == NodeType::BackgroundBlurStyle) {
+        auto* b = static_cast<const BackgroundBlurStyle*>(e);
+        auto r = BlurRadius(b->blurX, b->blurY);
+        if (r > 0) css["backdrop-filter"] = "blur(" + Pixels(r) + ")";
+      }
+    }
+    for (auto* e : layer->filters) {
+      if (e->nodeType() == NodeType::BlurFilter) {
+        auto* b = static_cast<const BlurFilter*>(e);
+        auto r = BlurRadius(b->blurX, b->blurY);
+        if (r > 0) Append(filters, "blur(" + Pixels(r) + ")", " ");
+      } else if (e->nodeType() == NodeType::ColorMatrixFilter) {
+        auto& m = static_cast<const ColorMatrixFilter*>(e)->matrix;
+        bool brightness = true;
+        for (size_t i = 0; i < m.size(); ++i) {
+          auto expected = (i == 0 || i == 6 || i == 12) ? m[0] : i == 18 ? 1.f : 0.f;
+          brightness = brightness && std::abs(m[i] - expected) < 0.001f;
+        }
+        if (brightness && std::abs(m[0] - 1) > 0.001f)
+          Append(filters, "brightness(" + Number(m[0], 3) + ")", " ");
+      }
+    }
+    if (l == src) break;
+  }
+  if (!shadows.empty()) css["box-shadow"] = std::move(shadows);
+  if (!filters.empty()) css["filter"] = std::move(filters);
+}
 }  // namespace
 
 const Layer* PaintSource(const Layer* l) {
@@ -250,10 +287,17 @@ std::string PaintValue(const Node* owner, const ColorSource* c, float alpha, con
   return desc + ")";
 }
 
+Style Converter::containerPaint(const Layer* l, const Rect& bounds, bool separatePaint) {
+  if (!separatePaint) return paint(l, bounds, false);
+  Style css;
+  AddLayerEffects(css, l, l, {});
+  return css;
+}
+
 Style Converter::paint(const Layer* l, const Rect& box, bool shape) {
   auto* src = PaintSource(l);
   Style css;
-  std::string shadows, edges, radius, clip, filters;
+  std::string shadows, edges, radius, clip;
   std::vector<std::string> backgrounds;
   auto w = box.width, h = box.height;
   bool line = shape && std::min(w, h) <= 2;
@@ -309,41 +353,8 @@ Style Converter::paint(const Layer* l, const Rect& box, bool shape) {
                             Pixels(s->align == StrokeAlign::Center ? s->width / 2 : s->width) +
                             " " + color);
     }
-  for (auto* layer : {l, src}) {
-    for (auto* e : layer->styles) {
-      if (e->nodeType() == NodeType::DropShadowStyle)
-        Append(shadows, ShadowValue(static_cast<const DropShadowStyle*>(e)));
-      if (e->nodeType() == NodeType::InnerShadowStyle) {
-        auto value = ShadowValue(static_cast<const InnerShadowStyle*>(e));
-        if (!value.empty()) Append(shadows, "inset " + value);
-      }
-      if (e->nodeType() == NodeType::BackgroundBlurStyle) {
-        auto* b = static_cast<const BackgroundBlurStyle*>(e);
-        auto r = BlurRadius(b->blurX, b->blurY);
-        if (r > 0) css["backdrop-filter"] = "blur(" + Pixels(r) + ")";
-      }
-    }
-    for (auto* e : layer->filters) {
-      if (e->nodeType() == NodeType::BlurFilter) {
-        auto* b = static_cast<const BlurFilter*>(e);
-        auto r = BlurRadius(b->blurX, b->blurY);
-        if (r > 0) Append(filters, "blur(" + Pixels(r) + ")", " ");
-      } else if (e->nodeType() == NodeType::ColorMatrixFilter) {
-        auto& m = static_cast<const ColorMatrixFilter*>(e)->matrix;
-        bool brightness = true;
-        for (size_t i = 0; i < m.size(); ++i) {
-          auto expected = (i == 0 || i == 6 || i == 12) ? m[0] : i == 18 ? 1.f : 0.f;
-          brightness = brightness && std::abs(m[i] - expected) < 0.001f;
-        }
-        if (brightness && std::abs(m[0] - 1) > 0.001f)
-          Append(filters, "brightness(" + Number(m[0], 3) + ")", " ");
-      }
-    }
-    if (l == src) break;
-  }
   Append(edges, shadows);
-  if (!edges.empty()) css["box-shadow"] = edges;
-  if (!filters.empty()) css["filter"] = filters;
+  AddLayerEffects(css, l, src, std::move(edges));
   if (!css.empty()) {
     if (!radius.empty()) css["border-radius"] = radius;
     if (!clip.empty()) css["clip-path"] = clip;

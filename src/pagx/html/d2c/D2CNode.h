@@ -84,6 +84,7 @@ struct D2CNode {
   bool inferred = false;
   bool stacked = false;
   bool backgroundLayer = false;
+  bool partialLayerPaint = false;  // A paint phase of a layer that also owns other content.
   bool staticAnchor = false;
   bool passThrough = false;
   std::optional<float> paddingTop = {};
