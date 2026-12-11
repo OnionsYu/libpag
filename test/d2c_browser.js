@@ -475,12 +475,39 @@ async function editableTextBoxes(browser, cli, out) {
   } finally { await page.close(); }
 }
 
+async function roundedShadow(browser, cli, out) {
+  const source = path.join(out, 'rounded-shadow.pagx');
+  const html = path.join(out, 'rounded-shadow.html');
+  fs.writeFileSync(source, '<pagx width="200" height="140"><Layer width="80" height="60" matrix="1,0,0,1,60,40">' +
+    '<Rectangle position="40,30" size="80,60" roundness="20"/><Fill color="#FFFFFF"/>' +
+    '<DropShadowStyle color="#002244" spread="15"/></Layer></pagx>');
+  execFileSync(cli, ['export', '--input', source, '--output', html, '--html-fit', 'none']);
+  const page = await openPage(browser, html, 200);
+  try {
+    const png = await page.screenshot({clip: {x: 0, y: 0, width: 200, height: 140}, encoding: 'base64'});
+    const colors = await page.evaluate(async data => {
+      const img = new Image();
+      img.src = 'data:image/png;base64,' + data;
+      await img.decode();
+      const ctx = new OffscreenCanvas(200, 140).getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      // Sample both sides of the rounded outline at all four corners.
+      return [[50, 33], [60, 35]].map(([x, y]) =>
+        [[x, y], [199 - x, y], [x, 139 - y], [199 - x, 139 - y]].map(([cx, cy]) =>
+          Array.from(ctx.getImageData(cx, cy, 1, 1).data)));
+    }, png);
+    for (const pixel of colors[0]) assert.deepEqual(pixel, [255, 255, 255, 255]);
+    for (const pixel of colors[1]) assert.deepEqual(pixel, [0, 34, 68, 255]);
+  } finally { await page.close(); }
+}
+
 // Exercises the shared paint writer with independently selected design features. An optional
 // corpus directory adds the real artboard edit to the self-contained fragment and fit fixtures.
 async function integrated(browser, [cli, fragmentPair, out, corpusDir]) {
   assert(out, 'integrated PAGX_CLI FRAGMENT_PAIR OUTPUT_DIR [PAGXTEST_DIRECTORY]');
   fs.mkdirSync(out, { recursive: true });
   await editableTextBoxes(browser, cli, out);
+  await roundedShadow(browser, cli, out);
   const pair = await openPage(browser, fragmentPair, 900);
   try {
     const result = await pair.evaluate(() => {

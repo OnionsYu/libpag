@@ -1613,30 +1613,26 @@ static bool SubtreeHasBackgroundBlur(const Layer* layer, int depth) {
 // and every child's filter halo in the shadow source — producing a visibly stronger/larger
 // shadow, especially in nested DropShadow scenarios like drop_shadow_show_behind.pagx Row 2.
 struct ShadowShape {
-  float left = 0;
-  float top = 0;
-  float width = 0;
-  float height = 0;
-  // CSS border-radius value without the property name (e.g. "12px" or "50%"). Empty when the
-  // shape is a square-cornered Rectangle.
-  std::string radius;
-  bool valid = false;
+  Rect bounds = {};
+  float radius = 0;
+  bool ellipse = false;
 };
 
-static ShadowShape FindLayerShadowShape(const Layer* layer) {
-  ShadowShape s = {};
+static ShadowShape FindLayerShadowShape(const Layer* layer, bool requireSingleShape = false) {
   // The shadow source div is a solid-filled CSS box. This only makes sense when the layer has a
   // Fill — a stroke-only layer (e.g. game_hud circle outline) must not produce a filled shadow
   // div because that would paint a solid disc over the interior of the stroke shape.
   bool hasFill = false;
-  for (auto* e : layer->contents) {
-    if (e->nodeType() == NodeType::Fill) {
+  for (size_t i = 0; i < layer->contents.size(); ++i) {
+    if (layer->contents[i]->nodeType() == NodeType::Fill) {
       hasFill = true;
-      break;
+    } else if (requireSingleShape && i != 0) {
+      // A second primitive, stroke or path modifier changes the contour used for spread.
+      return {};
     }
   }
   if (!hasFill) {
-    return s;
+    return {};
   }
   for (auto* e : layer->contents) {
     if (e->nodeType() == NodeType::Rectangle) {
@@ -1645,15 +1641,8 @@ static ShadowShape FindLayerShadowShape(const Layer* layer) {
       if (bounds.isEmpty()) {
         continue;
       }
-      s.left = bounds.x;
-      s.top = bounds.y;
-      s.width = bounds.width;
-      s.height = bounds.height;
-      if (r->roundness > 0) {
-        s.radius = CssFloatToString(r->roundness) + "px";
-      }
-      s.valid = true;
-      return s;
+      auto radius = std::clamp(r->roundness, 0.f, std::min(bounds.width, bounds.height) * 0.5f);
+      return {bounds, radius, false};
     }
     if (e->nodeType() == NodeType::Ellipse) {
       auto el = static_cast<const Ellipse*>(e);
@@ -1661,19 +1650,13 @@ static ShadowShape FindLayerShadowShape(const Layer* layer) {
       if (bounds.isEmpty()) {
         continue;
       }
-      s.left = bounds.x;
-      s.top = bounds.y;
-      s.width = bounds.width;
-      s.height = bounds.height;
-      s.radius = "50%";
-      s.valid = true;
-      return s;
+      return {bounds, 0, true};
     }
     // Non-primitive geometry (Path, Polystar, Text fill, Group, etc.) cannot be rendered as a
     // simple CSS-styled div, so fall back to the SVG filter path.
-    return s;
+    return {};
   }
-  return s;
+  return {};
 }
 
 void HTMLWriter::writeLayerContents(HTMLBuilder& out, const Layer* layer, float alpha,
@@ -2430,7 +2413,7 @@ void HTMLWriter::writeLayer(HTMLBuilder& out, const Layer* layer, float parentAl
       }
       if (!hasBlendMode && !ds->showBehindLayer && ds->blurX == ds->blurY && hasNestedDomContent) {
         std::string radius = LayerBoxShadowBorderRadius(layer);
-        if (!radius.empty() && FindLayerShadowShape(layer).valid) {
+        if (!radius.empty() && !FindLayerShadowShape(layer).bounds.isEmpty()) {
           if (!pendingFilterDropShadows.empty()) {
             std::string filterRef = emitDropShadowFilterDef(pendingFilterDropShadows);
             if (!filterValues.empty()) filterValues += ' ';
@@ -2451,8 +2434,13 @@ void HTMLWriter::writeLayer(HTMLBuilder& out, const Layer* layer, float parentAl
       // full-cover Rectangle/Ellipse can use CSS box-shadow on the layer box; non-box shapes
       // still fall through to the SVG filter path.
       if (!hasBlendMode && ds->showBehindLayer) {
-        ShadowShape shape = FindLayerShadowShape(layer);
-        if (shape.valid) {
+        const auto shape = FindLayerShadowShape(layer, ds->spread != 0);
+        if (!shape.bounds.isEmpty()) {
+          const float width = shape.bounds.width + 2 * ds->spread;
+          const float height = shape.bounds.height + 2 * ds->spread;
+          if (width <= 0 || height <= 0) {
+            continue;
+          }
           if (!pendingFilterDropShadows.empty()) {
             std::string filterRef = emitDropShadowFilterDef(pendingFilterDropShadows);
             if (!filterValues.empty()) filterValues += ' ';
@@ -2460,13 +2448,18 @@ void HTMLWriter::writeLayer(HTMLBuilder& out, const Layer* layer, float parentAl
             pendingFilterDropShadows.clear();
           }
           std::string style =
-              "position:absolute;left:" + CssFloatToString(shape.left + ds->offsetX - ds->spread) +
-              "px;top:" + CssFloatToString(shape.top + ds->offsetY - ds->spread) +
-              "px;width:" + CssFloatToString(std::max(0.f, shape.width + 2 * ds->spread)) +
-              "px;height:" + CssFloatToString(std::max(0.f, shape.height + 2 * ds->spread)) +
+              "position:absolute;left:" +
+              CssFloatToString(shape.bounds.x + ds->offsetX - ds->spread) +
+              "px;top:" + CssFloatToString(shape.bounds.y + ds->offsetY - ds->spread) +
+              "px;width:" + CssFloatToString(width) + "px;height:" + CssFloatToString(height) +
               "px;background-color:" + ColorToRGBA(ds->color);
-          if (!shape.radius.empty()) {
-            style += ";border-radius:" + shape.radius;
+          if (shape.ellipse) {
+            style += ";border-radius:50%";
+          } else if (shape.radius > 0) {
+            // tgfx offsets rounded corners concentrically and leaves sharp corners sharp.
+            const float radius =
+                std::clamp(shape.radius + ds->spread, 0.f, std::min(width, height) * 0.5f);
+            if (radius > 0) style += ";border-radius:" + CssFloatToString(radius) + "px";
           }
           // CSS filter:blur is Gaussian with the given radius; matches feGaussianBlur
           // stdDeviation numerically when the values are equal.
