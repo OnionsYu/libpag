@@ -1,5 +1,7 @@
 # `pagx2html.mjs` 执行流程详解与架构图
 
+用原生 PAGX 渲染、HTMLExporter 和本脚本生成逐画板对照图及 HTML 报告，见[评估工具与复现方法](EVALUATION.md)。
+
 ## 1. 脚本定位与核心设计目标
 
 `pagx2html.mjs`（共 2757 行，零第三方 NPM 依赖）是 D2C（Design-to-Code）流水线**阶段一**的核心转译器，负责将 ardot / PageX 导出的 `.pagx`（XML 格式设计稿）转译为**结构极简、语义清晰、文本可扩展的响应式 H5 HTML 页面**。
